@@ -1,0 +1,115 @@
+/* Украшения сезонных тем. Файл самостоятельный: его подключают и сайт, и предпросмотр в панели.
+   Движется только transform и opacity — браузер рисует это без пересчёта страницы. */
+
+/* ---------- подвески под шапкой ---------- */
+.trim { position: absolute; left: 26px; right: 26px; top: 100%; height: 0; pointer-events: none; }
+.trim i { position: absolute; left: var(--x); top: -2px; width: 0; display: flex; flex-direction: column; align-items: center; color: var(--c); transform-origin: 50% 0; filter: drop-shadow(0 1px 1.5px rgba(6, 48, 61, 0.32)); animation: trim-swing var(--t) ease-in-out var(--d) infinite alternate; }
+.trim i::before { content: ''; flex: none; width: 1.5px; height: var(--len); background: rgba(255, 255, 255, 0.8); }
+.trim svg { flex: none; width: 17px; height: 17px; }
+/* Гирлянда: провод с провисом, лампочки мигают по очереди. */
+.trim[data-kind='lights']::before { content: ''; position: absolute; left: 0; right: 0; top: -6px; height: 10px; border-bottom: 1.5px solid #35474e; border-radius: 0 0 50% 50% / 0 0 100% 100%; }
+.trim[data-kind='lights'] i { top: 3px; }
+.trim[data-kind='lights'] i::before { background: #35474e; }
+.trim[data-kind='lights'] svg { width: 13px; height: 15px; filter: drop-shadow(0 0 5px var(--c)); animation: trim-blink 1.9s ease-in-out var(--d) infinite; }
+/* Сосульки растут прямо из шапки и не качаются. */
+.trim[data-kind='stiff'] i { animation: none; }
+.trim[data-kind='stiff'] i::before { display: none; }
+.trim[data-kind='stiff'] svg { width: 13px; height: 27px; transform: scaleY(var(--s)); transform-origin: 50% 0; opacity: 0.92; }
+@keyframes trim-swing { from { transform: rotate(-8deg); } to { transform: rotate(8deg); } }
+@keyframes trim-blink { 50% { opacity: 0.4; } }
+@media (max-width: 860px) {
+  .trim { left: 20px; right: 20px; }
+  .trim i:nth-child(even) { display: none; }
+  .trim svg { width: 14px; height: 14px; }
+}
+
+/* ---------- сцена на первом экране ---------- */
+/* Слой сам себе мерка (container): размеры считаются от его ширины, поэтому окно в панели повторяет сайт один в один. */
+.decor { position: absolute; inset: 0; overflow: hidden; pointer-events: none; container-type: inline-size; }
+/* Курсор двигается — украшения чуть сдвигаются за ним, ближние сильнее. */
+.decor > * { translate: calc(var(--mx, 0) * var(--k, 12px)) calc(var(--my, 0) * var(--k, 12px)); transition: translate 0.9s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.decor-hang { position: absolute; top: 0; left: var(--x); width: 0; display: flex; flex-direction: column; align-items: center; transform-origin: 50% 0; animation: decor-swing var(--t) ease-in-out calc(var(--d) * -1) infinite alternate; --k: 18px; }
+.decor-hang::before { content: ''; flex: none; width: 1.5px; height: var(--len); background: rgba(255, 255, 255, 0.55); }
+.decor-hang svg { flex: none; filter: drop-shadow(0 10px 14px rgba(0, 0, 0, 0.24)); }
+.decor-glow { animation: decor-glow 2.6s ease-in-out infinite; }
+.decor-drift { position: absolute; left: -2%; bottom: -1px; width: 104%; height: clamp(46px, 10vh, 108px); --k: 6px; }
+.decor-frost { position: absolute; opacity: 0.2; animation: decor-spin 70s linear var(--d) infinite; --k: 26px; }
+.decor-branch { position: absolute; top: 52px; right: -24px; transform-origin: 100% 12%; animation: decor-sway 6.5s ease-in-out infinite alternate; filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.2)); --k: 16px; }
+.decor-bloom { transform-box: fill-box; transform-origin: center; animation: decor-bloom 3.4s ease-in-out var(--d) infinite alternate; }
+.decor-sun { position: absolute; top: -170px; right: -150px; --k: 22px; }
+.decor-rays { transform-box: fill-box; transform-origin: center; animation: decor-spin 90s linear infinite; }
+.decor-float { position: absolute; animation: decor-bob var(--t) ease-in-out calc(var(--d) * -1) infinite alternate; --k: 24px; }
+.decor-float svg { filter: drop-shadow(0 12px 14px rgba(0, 0, 0, 0.2)); }
+.decor-moon { position: absolute; left: 58%; top: 92px; filter: drop-shadow(0 0 26px rgba(255, 217, 138, 0.55)); animation: decor-moon 6s ease-in-out infinite alternate; --k: 30px; }
+.decor-boom { position: absolute; width: 0; height: 0; --k: 10px; }
+.decor-boom i { position: absolute; left: -2px; top: -8px; width: 4px; height: 16px; border-radius: 3px; background: var(--c); box-shadow: 0 0 8px var(--c); opacity: 0; animation: decor-boom 3.8s cubic-bezier(0.1, 0.7, 0.3, 1) var(--d) infinite; }
+@keyframes decor-swing { from { transform: rotate(-4.5deg); } to { transform: rotate(4.5deg); } }
+@keyframes decor-glow { 50% { opacity: 0.6; } }
+@keyframes decor-spin { to { transform: rotate(360deg); } }
+@keyframes decor-sway { from { transform: rotate(-2.2deg); } to { transform: rotate(2.4deg); } }
+@keyframes decor-bloom { from { transform: scale(0.86) rotate(-8deg); } to { transform: scale(1.1) rotate(8deg); } }
+@keyframes decor-bob { from { transform: translateY(10px) rotate(-3deg); } to { transform: translateY(-16px) rotate(3deg); } }
+@keyframes decor-moon { from { transform: rotate(-6deg) scale(0.97); } to { transform: rotate(4deg) scale(1.03); } }
+@keyframes decor-boom {
+  0% { opacity: 0; transform: rotate(var(--a)) translateY(0) scaleY(0.3); }
+  6% { opacity: 1; }
+  42% { opacity: 1; transform: rotate(var(--a)) translateY(-104px) scaleY(1); }
+  62%, 100% { opacity: 0; transform: rotate(var(--a)) translateY(-128px) scaleY(0.2); }
+}
+/* ---------- игрушки, которые ставит админ ---------- */
+/* Положение — проценты первого экрана, ширина — доля его ширины (--n пикселей на экране 1440), но не мельче 60%.
+   Висящая игрушка свисает на нитке с верхнего края до своей точки и качается; остальные стоят центром в своей точке.
+   Движение идёт отдельными свойствами rotate/scale/translate, чтобы не спорить с положением. */
+.decor--toys > * { translate: none; transition: none; }
+.toy { position: absolute; left: var(--x); pointer-events: none; --w: max(calc(var(--n) * 100cqw / 1440), calc(var(--n) * 0.6px)); }
+.toy svg { display: block; width: var(--w); height: auto; overflow: visible; filter: drop-shadow(0 10px 14px rgba(0, 0, 0, 0.24)); }
+.toy__grab { display: block; flex: none; }
+.toy--hang { top: 0; width: 0; height: var(--y); min-height: var(--w); display: flex; flex-direction: column; align-items: center; transform-origin: 50% 0; animation: decor-swing var(--t) ease-in-out var(--d) infinite alternate; }
+.toy--hang::before { content: ''; flex: 1 1 0; min-height: 0; width: 1.5px; background: rgba(255, 255, 255, 0.55); }
+.toy--free { top: var(--y); width: 0; height: 0; }
+.toy--free .toy__grab { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); }
+.toy__grab[data-motion='spin'] svg { animation: toy-spin 26s linear var(--d) infinite; filter: drop-shadow(0 0 10px rgba(255, 255, 255, 0.5)); }
+.toy__grab[data-motion='twinkle'] svg { animation: toy-twinkle 2.8s ease-in-out var(--d) infinite; filter: drop-shadow(0 0 14px rgba(255, 209, 102, 0.75)); }
+.toy__grab[data-motion='bob'] svg { animation: toy-bob var(--t) ease-in-out var(--d) infinite alternate; }
+.toy__grab[data-motion='tilt'] svg { transform-origin: 50% 100%; animation: toy-tilt var(--t) ease-in-out var(--d) infinite alternate; }
+@keyframes toy-spin { to { rotate: 360deg; } }
+@keyframes toy-twinkle { 50% { scale: 1.14; rotate: 9deg; opacity: 0.82; } }
+@keyframes toy-bob { from { translate: 0 8px; rotate: -3deg; } to { translate: 0 -12px; rotate: 3deg; } }
+@keyframes toy-tilt { from { rotate: -4deg; } to { rotate: 4deg; } }
+/* В панели игрушку берут и двигают. Пока её ведут, она не качается: так видно точное место. */
+.toy.is-edit .toy__grab { pointer-events: auto; cursor: grab; touch-action: none; }
+.toy.is-edit.is-picked .toy__grab { cursor: grabbing; }
+.toy.is-drag, .toy.is-drag svg { animation-play-state: paused; }
+/* Узкий экран (телефон): нижнюю половину занимают текст и кнопки — игрушки собираются в верхней половине, у чашки. */
+@container (max-width: 860px) {
+  .toy--free { top: calc(8% + var(--y) * 0.5); }
+  .toy--hang { height: calc(var(--y) * 0.55); }
+}
+
+/* Телефон: украшения мельче и не закрывают заголовок. */
+@container (max-width: 860px) {
+  .decor-hang::before { height: calc(var(--len) * 0.6); }
+  .decor-hang svg, .decor-float svg { zoom: 0.7; }
+  .decor-branch { width: 62cqw; height: auto; top: 56px; right: -14px; }
+  .decor-sun { width: 300px; height: 300px; top: -120px; right: -110px; }
+  .decor-moon { width: 84px; height: 84px; left: auto; right: 22%; top: 84px; }
+  .decor-frost { zoom: 0.6; }
+  .decor-drift { height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trim i, .trim svg, .decor *, .decor-hang, .decor-float, .decor-frost, .decor-branch, .decor-moon, .toy, .toy svg { animation: none !important; }
+  .decor-boom { display: none; }
+}
+
+/* Поля редактора игрушек в панели: ползунок размера и выбор любого цвета. */
+.range { width: 100%; height: 28px; accent-color: #0093b5; cursor: pointer; }
+.color-input { flex: none; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: conic-gradient(#ff5d5d, #ffd166, #7be495, #5ad1ff, #b28dff, #ff8fbd, #ff5d5d); cursor: pointer; overflow: hidden; box-shadow: 0 0 0 1px rgba(6, 48, 61, 0.25); }
+.color-input::-webkit-color-swatch-wrapper { padding: 7px; }
+.color-input::-webkit-color-swatch { border: 2px solid #fff; border-radius: 50%; }
+.color-input::-moz-color-swatch { border: 2px solid #fff; border-radius: 50%; }
+
+/* Окно предпросмотра в панели: сцена плавно проявляется при смене темы, панель сохранения выезжает снизу. */
+.stage-in { animation: stage-in 0.5s ease-out; }
+.savebar { animation: savebar 0.4s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes stage-in { from { opacity: 0; } }
+@keyframes savebar { from { opacity: 0; translate: 0 18px; } }

@@ -1,0 +1,773 @@
+// Тестовый стенд: ведёт себя как backend кафе по FRONTEND_TZ.md, но живёт в памяти.
+// Нужен, чтобы проверять сайт и панель, не создавая настоящих заказов.
+//
+//   npm run mock       — стенд на http://localhost:4010/api
+//   npm run dev:mock   — сайт, подключённый к стенду (http://localhost:5195)
+//
+// Код из «Telegram» всегда 12345. Номер, кончающийся на 00, «ещё не привязан к боту».
+// Сотрудники (пароль у всех test1234):
+//   +998900000001 SUPER_ADMIN · 02 ADMIN · 03 OPERATOR · 04 старый курьер (заблокирован)
+// Супер-админ входит в два шага: после пароля нужен код из «Telegram» (тот же 12345), 5 неверных кодов — пароль заново.
+//   POST /api/mock/super-bot { "linked": false } — номер супер-админа «ещё не привязан к боту»; { "linked": true } — привязан, код «пришёл».
+//   RESEND_IN=3 — повторная отправка кода через 3 секунды вместо 60 (для проверок).
+//
+// Доставку ведёт «Tez Yetkaz»: подтверждённый заказ на доставку через секунду «уходит» к ним.
+//   Комментарий заказа с «TY-FAIL» — первая отправка не удаётся; с «TY-CALL» — отмена до них не доходит.
+//   POST /api/mock/ty/:id { "event": "courier" | "ready" | "on_the_way" | "delivered" | "cancel" } — ответ партнёра.
+//   TY=off — Tez Yetkaz «не подключён»: цену доставки ставит кафе, курьеру можно платить картой.
+//   NO_TOYS=1 — оформление есть, но своего фона и игрушек сервер ещё не знает (лишние поля → 400).
+//   QUOTE=rough — цена доставки приблизительная (exact: false); QUOTE=off — адреса /orders/delivery-quote нет (старый сервер).
+//   POST /api/mock/ty/:id понимает и «assigned» — курьер назначен и едет в кафе.
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import http from 'node:http'
+import { Server } from 'socket.io'
+
+const PORT = Number(process.env.PORT) || 4010
+const CODE = '12345'
+const PASSWORD = 'test1234'
+const CAFE = { lat: 40.4897, lng: 68.7842 }
+const snapshot = JSON.parse(readFileSync(new URL('../data/menu-snapshot.json', import.meta.url), 'utf8'))
+const menu = snapshot.flatMap((c) => c.records.map((r) => ({ ...r, is_available: true, category_id: c.id, category: { id: c.id, name: c.name, sort: c.sort } })))
+menu[1].is_available = false
+const categories = snapshot.map(({ id, name, sort, image }) => ({ id, name, sort, image }))
+const photos = new Map() // имя → { type, data }
+const asBool = (v) => v === true || v === 'true'
+function dishFields(body) {
+  const b = { ...dto(body, ['name', 'sort', 'image', 'price', 'discount', 'description', 'category_id', 'type', 'new', 'is_available']) }
+  for (const key of ['type', 'new', 'is_available']) if (key in b) b[key] = asBool(b[key])
+  if ('sort' in b) b.sort = Number(b.sort)
+  if ('category_id' in b) {
+    b.category_id = Number(b.category_id)
+    const c = categories.find((x) => x.id === b.category_id) ?? fail(400, 'Turkum topilmadi')
+    b.category = { id: c.id, name: c.name, sort: c.sort }
+  }
+  return b
+}
+const categoryFields = (body) => { const b = { ...dto(body, ['name', 'sort', 'image']) }; if ('sort' in b) b.sort = Number(b.sort); return b }
+async function readBody(req) {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  const raw = Buffer.concat(chunks)
+  const type = req.headers['content-type'] ?? ''
+  if (!type.startsWith('multipart/form-data')) return raw.length ? JSON.parse(raw.toString()) : {}
+  const body = {}
+  for (const [key, value] of await new Response(raw, { headers: { 'Content-Type': type } }).formData()) {
+    if (typeof value === 'string') body[key] = value
+    else {
+      body[key] = `${token(8)}.jpg`
+      photos.set(body[key], { type: value.type, data: Buffer.from(await value.arrayBuffer()) })
+    }
+  }
+  return body
+}
+
+const id = ((n) => () => ++n)(150)
+const token = (n = 24) => randomBytes(n).toString('hex')
+
+// Вход супер-админа в два шага: ключ входа → { сотрудник, попытки, когда начат, когда отправлен код, отправлен ли }.
+const RESEND_IN = Number(process.env.RESEND_IN) || 60
+const superLogins = new Map()
+let superBot = true
+const maskPhone = (p) => `${p.slice(0, 6)}*****${p.slice(-2)}`
+function superLogin(login_token) {
+  const l = superLogins.get(login_token) ?? fail(400, ['login_token noto‘g‘ri'])
+  if (Date.now() - l.at > 15 * 60_000) { superLogins.delete(login_token); fail(400, 'Kirish muddati tugagan. Parol bilan qaytadan kiring.') }
+  return l
+}
+const twoFactor = (login_token) => {
+  const l = superLogins.get(login_token)
+  return { message: 'Telegram code required', two_factor: true, status: l.sent ? 'code_sent' : 'telegram_required', login_token, phone: maskPhone(l.staff.phone), expires_in: 300, resend_in: RESEND_IN, bot_url: 'https://t.me/mondi_test_bot?start=verify' }
+}
+function staffSession(s) {
+  const t = `staff.${token()}`
+  staffTokens.set(t, s)
+  return { message: 'ok', tokens: { access_token: t }, admin: publicStaff(s) }
+}
+const now = () => new Date().toISOString()
+const customers = []
+const otps = new Map()
+const customerTokens = new Map() // token → { id, customer, user_agent, created_at, last_used_at }
+const staffTokens = new Map()
+const orders = []
+const reservations = []
+const staff = ['SUPER_ADMIN', 'ADMIN', 'OPERATOR', 'COURIER'].map((role, i) => ({
+  // Старая учётка курьера осталась в списке заблокированной: войти под ней нельзя.
+  id: i + 1, name: ['Супер админ', 'Админ Нодира', 'Оператор Мадина', 'Курьер Жасур'][i], phone: `+99890000000${i + 1}`, password: PASSWORD, role, is_active: role !== 'COURIER',
+}))
+
+class Fail extends Error {
+  constructor(status, message, extra = {}) {
+    super(String(message))
+    Object.assign(this, { status, body: { message, ...extra } })
+  }
+}
+const fail = (...args) => { throw new Fail(...args) }
+
+// Как ValidationPipe на backend: лишнее поле — сразу 400.
+function dto(body, allowed) {
+  const extra = Object.keys(body).filter((k) => !allowed.includes(k))
+  if (extra.length) fail(400, extra.map((k) => `property ${k} should not exist`))
+  return body
+}
+const phone = (v) => {
+  const d = String(v ?? '').replace(/\D/g, '').replace(/^998/, '')
+  return d.length === 9 ? `+998${d}` : fail(400, ['Telefon raqam noto‘g‘ri'])
+}
+const text = (v, min, max, label) => (typeof v === 'string' && v.trim().length >= min && v.length <= max ? v.trim() : fail(400, [`${label}: ${min}–${max} belgi`]))
+const bearer = (req) => (req.headers.authorization ?? '').replace(/^Bearer /, '')
+
+const BLOCKED = 'Buyurtma berish imkoniyati cheklangan'
+function customerOf(req) {
+  const s = customerTokens.get(bearer(req)) ?? fail(401, 'Tizimga kiring')
+  s.last_used_at = now()
+  return s
+}
+const customerView = ({ id, phone, full_name, addresses = [], createdAt }) => ({ id, phone, full_name, phone_verified: true, telegram_username: null, addresses, created_at: createdAt })
+const nameOf = (s, b) => (b.full_name === undefined ? (s.customer.full_name ?? fail(400, ['F.I.O.: 2–150 belgi'])) : text(b.full_name, 2, 150, 'F.I.O.'))
+const closeSessions = (who) => { for (const [t, s] of customerTokens) if (who(t, s)) customerTokens.delete(t) }
+function addressBody(body) {
+  const b = dto(body, ['title', 'address', 'lat', 'lng'])
+  if (typeof b.lat !== 'number' || typeof b.lng !== 'number') fail(400, ['Xaritadan joyni tanlang'])
+  return { title: text(b.title, 1, 50, 'title'), address: text(b.address, 5, 500, 'Manzil'), lat: b.lat, lng: b.lng }
+}
+function staffOf(req, ...roles) {
+  const s = staffTokens.get(bearer(req))
+  if (!s || !s.is_active) fail(401, 'Avtorizatsiyadan o‘tilmagan')
+  if (roles.length && !roles.includes(s.role)) fail(403, 'Ruxsat yo‘q')
+  return s
+}
+const OFFICE = ['SUPER_ADMIN', 'ADMIN', 'OPERATOR']
+const ADMINS = ['SUPER_ADMIN', 'ADMIN']
+const publicStaff = (s) => ({ ...s, password: undefined })
+
+const LABEL = { pending: 'Kutilmoqda', preparing: 'Tayyorlanmoqda', ready: 'Tayyor', on_the_way: 'Yo‘lda', delivered: 'Yetkazildi', cancelled: 'Bekor qilindi' }
+const STAGE = { new: 'Kuryer kutilmoqda', assigned: 'Kuryer restoranga yo‘lda', onway: 'Kuryer sizga yo‘lda', delivered: 'Yetkazildi', cancelled: 'Bekor qilindi' }
+const pathOf = (o) => (o.type === 'delivery' ? ['pending', 'preparing', 'ready', 'on_the_way', 'delivered'] : ['pending', 'preparing', 'ready', 'delivered'])
+const done = (o) => ['delivered', 'cancelled'].includes(o.status)
+const online = (o) => ['payme', 'click'].includes(o.payment_method)
+function allowed(o) {
+  if (done(o)) return []
+  const next = pathOf(o)[pathOf(o).indexOf(o.status) + 1]
+  return [...(next === 'preparing' && online(o) && o.payment_status !== 'paid' ? [] : [next]), 'cancelled']
+}
+const view = (o) => ({
+  id: o.id, track_token: o.track_token, type: o.type, status: o.status, status_label: LABEL[o.status], items: o.items, items_total: o.items_total, delivery_fee: o.delivery_fee,
+  total: o.items_total + o.delivery_fee, address: o.address, lat: o.lat, lng: o.lng, scheduled_at: o.scheduled_at, comment: o.comment, payment_method: o.payment_method,
+  payment_status: o.payment_status, pay_url: online(o) && o.payment_status === 'unpaid' && !done(o) ? 'https://example.com/pay' : null, can_cancel: o.status === 'pending' && o.payment_status !== 'paid',
+  // Курьера присылает Tez Yetkaz: имени или телефона может не быть.
+  courier: !done(o) && o.dispatch?.courier_name ? { name: o.dispatch.courier_name, phone: o.dispatch.courier_phone ?? null } : null,
+  delivery: o.dispatch?.partner_status ? { status: o.dispatch.partner_status, label: STAGE[o.dispatch.partner_status] ?? null, eta_min: o.dispatch.eta_min ?? null } : null, cancel_reason: o.cancel_reason, createdAt: o.createdAt,
+})
+const staffView = (o) => ({ ...view(o), source: o.source, customer_name: o.customer_name, customer_phone: o.customer_phone, dispatch: o.dispatch ?? null, history: o.history, allowed_statuses: allowed(o) })
+
+// ---------- Tez Yetkaz ----------
+const TY_ON = process.env.TY !== 'off'
+/** Цена доставки до точки: Tez Yetkaz считает по расстоянию, без него доставку назначает кафе. */
+function quote(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) fail(400, ['lat, lng: son bo‘lishi kerak'])
+  const d = km(CAFE, { lat, lng })
+  if (d > 20) fail(400, 'Manzil yetkazib berish hududidan tashqarida')
+  const online = [...(process.env.PAYME ? ['payme'] : [])]
+  if (!TY_ON) return { distance_km: null, eta_min: null, delivery_fee: 0, exact: true, payment_methods: ['cash', 'card_on_delivery', ...online] }
+  return { distance_km: Math.round(d * 10) / 10, delivery_fee: 8000 + Math.round(d * 2) * 1000, eta_min: Math.round(18 + d * 4), exact: process.env.QUOTE !== 'rough', payment_methods: ['cash', ...online] }
+}
+/** Объект всякий раз новый: по этому рассылка событий видит, что он изменился. */
+const setDispatch = (o, patch) => { o.dispatch = { status: 'queued', attempts: 0, next_attempt_at: null, sent_at: null, last_error: null, external_id: null, cancel_state: null, partner_status: null, eta_min: null, courier_name: null, courier_phone: null, last_callback_at: null, ...o.dispatch, ...patch } }
+function dispatch(o) {
+  if (!TY_ON) return setDispatch(o, { status: 'not_configured' })
+  // Заказ ко времени уходит партнёру ближе к сроку: за 45 минут.
+  const later = o.scheduled_at && !o.dispatch ? new Date(o.scheduled_at).getTime() - 45 * 60_000 : 0
+  if (later > Date.now() + 60_000) return setDispatch(o, { status: 'queued', attempts: 0, last_error: null, next_attempt_at: new Date(later).toISOString() })
+  setDispatch(o, { status: 'queued', last_error: null, next_attempt_at: now() })
+  setTimeout(() => live(() => {
+    if (o.dispatch?.status !== 'queued' || done(o)) return
+    const attempts = o.dispatch.attempts + 1
+    if (/TY-FAIL/i.test(o.comment ?? '') && attempts === 1) setDispatch(o, { status: 'failed', attempts, last_error: 'Tez Yetkaz javob bermadi (timeout)' })
+    else setDispatch(o, { status: 'sent', attempts, sent_at: now(), external_id: String(118000 + o.id), partner_status: 'new' })
+  }), 1200)
+}
+function setStatus(o, status, by, note) {
+  if (!allowed(o).includes(status)) fail(400, `«${LABEL[o.status]}» → «${LABEL[status] ?? status}» mumkin emas`)
+  o.status = status
+  if (status === 'cancelled') {
+    o.cancel_reason = note || null
+    if (o.payment_status === 'paid') o.payment_status = 'refund_required'
+    if (o.dispatch?.status === 'queued') setDispatch(o, { status: 'cancelled' })
+    else if (o.dispatch?.status === 'sent' && !o.by_partner) setDispatch(o, { cancel_state: /TY-CALL/i.test(o.comment ?? '') ? 'call_required' : 'done' })
+  }
+  // Подтверждённый заказ на доставку сразу уходит в Tez Yetkaz.
+  if (status === 'preparing' && o.type === 'delivery' && !o.dispatch) dispatch(o)
+  o.history.push({ id: id(), status, status_label: LABEL[status], changed_by: by, note: note ?? null, createdAt: now() })
+}
+function lines(items) {
+  if (!Array.isArray(items) || !items.length || items.length > 50) fail(400, ['items: 1–50 ta'])
+  return items.map((row) => {
+    dto(row, ['menu_id', 'quantity'])
+    const dish = menu.find((m) => m.id === row.menu_id) ?? fail(400, 'Taom topilmadi')
+    if (!dish.is_available) fail(400, `«${dish.name}» hozircha yo‘q`)
+    if (!Number.isInteger(row.quantity) || row.quantity < 1 || row.quantity > 50) fail(400, ['quantity: 1–50'])
+    return { menu_id: dish.id, name: dish.name, price: Number(dish.price), quantity: row.quantity, sum: Number(dish.price) * row.quantity }
+  })
+}
+function makeOrder(customer, data) {
+  const items = data.items
+  const o = {
+    id: id(), track_token: token(), source: 'site', status: 'pending', payment_status: 'unpaid', payment_method: 'cash', address: null, lat: null, lng: null, scheduled_at: null, comment: null,
+    dispatch: null, cancel_reason: null, createdAt: now(), customer_name: customer.full_name, customer_phone: customer.phone, customer_id: customer.id,
+    items_total: items.reduce((n, x) => n + x.sum, 0), delivery_fee: data.type === 'delivery' ? (TY_ON && Number.isFinite(data.lat) ? quote(data.lat, data.lng).delivery_fee : 10000) : 0, history: [{ id: id(), status: 'pending', status_label: LABEL.pending, changed_by: null, note: null, createdAt: now() }], ...data,
+  }
+  orders.unshift(o)
+  return o
+}
+const minutesTo = (iso) => (new Date(iso) - Date.now()) / 60000
+const km = (a, b) => Math.hypot((a.lat - b.lat) * 111, (a.lng - b.lng) * 84)
+const paged = (list, q, size = 20) => {
+  const page = Number(q.get('page')) || 1
+  // В таком конверте постраничные списки отдаёт и настоящий backend (/category/:id/page).
+  return { status: 200, message: 'ok', data: { records: list.slice((page - 1) * size, page * size), pagination: { currentPage: page, total_pages: Math.max(1, Math.ceil(list.length / size)), total_count: list.length } } }
+}
+const between = (iso, q) => (!q.get('from') || iso.slice(0, 10) >= q.get('from')) && (!q.get('to') || iso.slice(0, 10) <= q.get('to'))
+const inList = (value, list) => !list || list.split(',').includes(value)
+const find = (list, value, message = 'Buyurtma topilmadi') => list.find((x) => x.id === Number(value)) ?? fail(404, message)
+
+
+// ---------- оформление сайта (BACKEND_TZ_THEME.md). NO_THEME=1 — backend, где оформления ещё нет. ----------
+const NO_THEME = Boolean(process.env.NO_THEME)
+const themeOn = () => { if (NO_THEME) fail(404, 'Cannot GET /api/theme') }
+// NO_TOYS=1 — backend, который хранит тему, но ещё не знает своего фона и игрушек (раздел 5 ТЗ): лишние поля → 400.
+const NO_TOYS = Boolean(process.env.NO_TOYS)
+const theme = { mode: 'auto', theme: null, effects: true, greeting_ru: null, greeting_uz: null, events: [], ...(NO_TOYS ? {} : { background: null, toys: [] }) }
+const TOY_KINDS = ['bauble', 'bell', 'lantern', 'star', 'snowflake', 'gift', 'tree', 'snowman', 'candy', 'heart', 'balloon', 'flower', 'moon']
+const hex = (v, label) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fail(400, [`${label}: #rrggbb`]))
+const num = (v, min, max, label) => (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? v : fail(400, [`${label}: ${min}–${max}`]))
+function themeExtra(b) {
+  if (NO_TOYS) return {}
+  let background = null
+  if (b.background != null) {
+    const g = dto(b.background, ['from', 'to'])
+    background = { from: hex(g.from, 'background.from'), to: hex(g.to, 'background.to') }
+  }
+  if (!Array.isArray(b.toys ?? []) || (b.toys ?? []).length > 24) fail(400, ['toys: 24 tagacha'])
+  const toys = (b.toys ?? []).map((raw, i) => {
+    const t = dto(raw, ['kind', 'x', 'y', 'size', 'color'])
+    if (!TOY_KINDS.includes(t.kind) && !(typeof t.kind === 'string' && /^[a-z0-9_]{1,20}$/.test(t.kind))) fail(400, [`toys[${i}].kind: a-z, 0-9, _ (1–20)`])
+    return { kind: t.kind, x: num(t.x, 0, 100, `toys[${i}].x`), y: num(t.y, 0, 100, `toys[${i}].y`), size: num(t.size, 28, 200, `toys[${i}].size`), color: t.color == null ? null : hex(t.color, `toys[${i}].color`) }
+  })
+  return { background, toys }
+}
+const themeWord = (v, label) => (typeof v === 'string' && /^[a-z0-9_]{1,30}$/.test(v) ? v : fail(400, [`${label}: a-z, 0-9, _ (1–30)`]))
+const greet = (v, label) => (v == null || v === '' ? null : typeof v === 'string' && v.trim().length <= 80 ? v.trim() : fail(400, [`${label}: 80 belgigacha`]))
+const isoDay = (v, label) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : fail(400, [`${label}: YYYY-MM-DD`]))
+function themeBody(body) {
+  const b = dto(body, ['mode', 'theme', 'effects', 'greeting_ru', 'greeting_uz', 'events', ...(NO_TOYS ? [] : ['background', 'toys'])])
+  if (!['auto', 'manual', 'off'].includes(b.mode)) fail(400, ['mode: auto | manual | off'])
+  if (typeof b.effects !== 'boolean') fail(400, ['effects: boolean'])
+  if (b.mode === 'manual' && b.theme == null) fail(400, ['theme: mode=manual uchun majburiy'])
+  if (!Array.isArray(b.events ?? []) || (b.events ?? []).length > 30) fail(400, ['events: 30 tagacha'])
+  return {
+    mode: b.mode,
+    theme: b.theme == null ? null : themeWord(b.theme, 'theme'),
+    effects: b.effects,
+    greeting_ru: greet(b.greeting_ru, 'greeting_ru'),
+    greeting_uz: greet(b.greeting_uz, 'greeting_uz'),
+    ...themeExtra(b),
+    events: (b.events ?? []).map((raw, i) => {
+      const e = dto(raw, ['theme', 'date_from', 'date_to', 'greeting_ru', 'greeting_uz'])
+      const from = isoDay(e.date_from, `events[${i}].date_from`)
+      const to = isoDay(e.date_to, `events[${i}].date_to`)
+      if (from > to) fail(400, [`events[${i}]: date_from > date_to`])
+      return { id: id(), theme: themeWord(e.theme, `events[${i}].theme`), date_from: from, date_to: to, greeting_ru: greet(e.greeting_ru, 'greeting_ru'), greeting_uz: greet(e.greeting_uz, 'greeting_uz') }
+    }).sort((a, b) => a.date_from.localeCompare(b.date_from)),
+  }
+}
+
+// ---------- залы и столы (BACKEND_TZ_HALLS.md). NO_HALLS=1 — стенд ведёт себя как backend, где залов ещё нет. ----------
+const NO_HALLS = Boolean(process.env.NO_HALLS)
+const halls = []
+const KINDS = ['table', 'chair', 'armchair', 'sofa', 'wall', 'fence', 'door', 'window', 'column', 'stairs', 'reception', 'bar', 'showcase', 'shelf', 'appliance', 'tv', 'plant', 'lamp', 'carpet', 'stage', 'kids', 'zone']
+const FLOORS = ['wood', 'parquet', 'tile', 'checker', 'stone', 'concrete', 'carpet', 'grass']
+const WALLS = ['full', 'low', 'none']
+// Вид и цвет предмета сервер не толкует: короткое слово латиницей или пусто.
+const word = (v, label) => (v == null || v === '' ? null : typeof v === 'string' && /^[a-z0-9_]{1,20}$/.test(v) ? v : fail(400, [`${label}: a-z, 0-9, _ (1–20)`]))
+const TABLE_HOLD_MIN = 120
+const whole = (v, min, max, label) => (Number.isInteger(v) && v >= min && v <= max ? v : fail(400, [`${label}: ${min}–${max}`]))
+const hallsOn = () => { if (NO_HALLS) fail(404, 'Cannot GET /api/halls') }
+const hallView = (h) => ({ ...h, items: h.items.map((x) => ({ ...x, hall_id: h.id })) })
+const hallList = (all) => halls.filter((h) => all || h.is_public).sort((a, b) => a.sort - b.sort || a.id - b.id).map(hallView)
+function hallBody(body, old) {
+  const b = dto(body, ['name', 'width', 'length', 'floor', 'walls', 'wall_color', 'is_public', 'sort'])
+  const h = { ...old }
+  if (!old || 'name' in b) h.name = text(b.name, 1, 60, 'name')
+  if (!old || 'width' in b) h.width = whole(b.width, 200, 5000, 'width')
+  if (!old || 'length' in b) h.length = whole(b.length, 200, 5000, 'length')
+  if ('floor' in b) h.floor = FLOORS.includes(b.floor) ? b.floor : fail(400, [`floor: ${FLOORS.join(', ')}`])
+  if ('walls' in b) h.walls = WALLS.includes(b.walls) ? b.walls : fail(400, [`walls: ${WALLS.join(', ')}`])
+  if ('wall_color' in b) h.wall_color = word(b.wall_color, 'wall_color')
+  if ('is_public' in b) h.is_public = typeof b.is_public === 'boolean' ? b.is_public : fail(400, ['is_public: boolean'])
+  if ('sort' in b) h.sort = whole(b.sort, 0, 1000, 'sort')
+  if (halls.some((x) => x.id !== h.id && x.name.toLowerCase() === h.name.toLowerCase())) fail(409, 'Bunday nomli zal bor')
+  return h
+}
+function hallItems(hall, list) {
+  if (!Array.isArray(list) || list.length > 300) fail(400, ['items: 0–300 ta'])
+  const labels = new Set()
+  return list.map((raw) => {
+    const b = dto(raw, ['id', 'kind', 'x', 'y', 'width', 'depth', 'rotation', 'label', 'seats', 'shape', 'is_bookable', 'style', 'color'])
+    if (!KINDS.includes(b.kind)) fail(400, [`kind: ${KINDS.join(', ')}`])
+    if (b.id !== undefined && !hall.items.some((x) => x.id === b.id)) fail(400, [`items.id ${b.id}: bu zalda bunday element yo‘q`])
+    const table = b.kind === 'table'
+    const label = b.label == null || b.label === '' ? null : text(b.label, 1, 30, 'label')
+    if (table) {
+      if (!label) fail(400, ['Stol uchun label majburiy'])
+      if (labels.has(label.toLowerCase())) fail(400, [`«${label}» stoli ikki marta kiritilgan`])
+      labels.add(label.toLowerCase())
+    }
+    return {
+      id: b.id ?? id(), kind: b.kind, x: whole(b.x, 0, hall.width, 'x'), y: whole(b.y, 0, hall.length, 'y'), width: whole(b.width, 10, 5000, 'width'), depth: whole(b.depth, 5, 5000, 'depth'),
+      rotation: whole(b.rotation ?? 0, 0, 359, 'rotation'), label, seats: table ? whole(b.seats, 1, 30, 'seats') : null,
+      shape: table ? (['round', 'rect'].includes(b.shape) ? b.shape : fail(400, ['shape: round, rect'])) : null, is_bookable: table ? b.is_bookable !== false : false,
+      style: word(b.style, 'style'), color: word(b.color, 'color'),
+    }
+  })
+}
+const tableOf = (tableId) => { for (const h of halls) { const t = h.items.find((x) => x.id === tableId && x.kind === 'table'); if (t) return { hall: h, table: t } } return null }
+const holds = (r, at) => r.table_id && ['pending', 'confirmed'].includes(r.status) && Math.abs(new Date(r.reserved_at) - new Date(at)) < TABLE_HOLD_MIN * 60000
+const busyTables = (at, except = 0) => [...new Set(reservations.filter((r) => r.id !== except && holds(r, at)).map((r) => r.table_id))]
+/** Сажает бронь за стол (или снимает с него). Гостю доступны только открытые залы и столы, куда помещается компания. */
+function seat(r, tableId, guest) {
+  if (tableId === null) return Object.assign(r, { table_id: null, table: null })
+  const found = Number.isInteger(tableId) ? tableOf(tableId) : null
+  if (!found) fail(400, ['Stol topilmadi'])
+  const { hall, table } = found
+  if (guest && (!hall.is_public || !table.is_bookable)) fail(400, ['Bu stolni band qilib bo‘lmaydi'])
+  if (guest && table.seats < r.guests) fail(400, [`Bu stol ${table.seats} kishilik`])
+  if (busyTables(r.reserved_at, r.id).includes(table.id)) fail(409, 'Bu stol shu vaqtga band')
+  return Object.assign(r, { table_id: table.id, table: { id: table.id, label: table.label, seats: table.seats, hall_id: hall.id, hall_name: hall.name }, table_label: `${hall.name} · ${table.label}` })
+}
+const unseat = (gone) => { for (const r of reservations) if (r.table_id && gone(r.table_id)) Object.assign(r, { table_id: null, table: null }) }
+
+const routes = [
+  ['GET', '/menu', () => menu],
+  ['GET', '/category', () => categories],
+  // Меню правит форма с фото (multipart): так же её присылала прежняя админка.
+  ['POST', '/menu', (c) => {
+    staffOf(c.req, ...ADMINS)
+    const dish = { id: Math.max(...menu.map((d) => d.id)) + 1, is_available: true, ...dishFields(c.body) }
+    if (!dish.name || !dish.image) fail(400, ['name va image majburiy'])
+    menu.push(dish)
+    return dish
+  }],
+  ['PUT', '/menu/:id', (c) => { staffOf(c.req, ...ADMINS); return Object.assign(find(menu, c.p.id), dishFields(c.body)) }],
+  ['DELETE', '/menu/:id', (c) => { staffOf(c.req, ...ADMINS); menu.splice(menu.indexOf(find(menu, c.p.id, 'Topilmadi')), 1); return { message: 'ok' } }],
+  ['POST', '/category', (c) => { staffOf(c.req, ...ADMINS); const x = { id: Math.max(...categories.map((d) => d.id)) + 1, ...categoryFields(c.body) }; if (!x.name || !x.image) fail(400, ['name va image majburiy']); categories.push(x); return x }],
+  ['PUT', '/category/:id', (c) => { staffOf(c.req, ...ADMINS); return Object.assign(find(categories, c.p.id, 'Topilmadi'), categoryFields(c.body)) }],
+  ['DELETE', '/category/:id', (c) => { staffOf(c.req, ...ADMINS); categories.splice(categories.indexOf(find(categories, c.p.id, 'Topilmadi')), 1); return { message: 'ok' } }],
+
+  ['GET', '/customer/telegram', () => (process.env.NO_BOT ? { enabled: false, bot_url: null } : { enabled: true, bot_url: 'https://t.me/mondi_test_bot?start=verify' })],
+  ['POST', '/customer/otp/request', (c) => {
+    const number = phone(dto(c.body, ['phone']).phone)
+    const last = otps.get(number)
+    if (last && Date.now() - last.at < 60000) fail(429, 'Juda ko‘p so‘rov', { retry_after: Math.ceil(60 - (Date.now() - last.at) / 1000) })
+    otps.set(number, { at: Date.now(), tries: 5 })
+    const linked = !number.endsWith('00')
+    return { status: linked ? 'sent' : 'telegram_required', expires_in: linked ? 300 : 600, bot_url: 'https://t.me/mondi_test_bot?start=verify' }
+  }],
+  ['POST', '/customer/otp/verify', (c) => {
+    const { phone: raw, code } = dto(c.body, ['phone', 'code'])
+    const number = phone(raw)
+    const otp = otps.get(number) ?? fail(400, 'Avval kod so‘rang')
+    if (otp.tries <= 0) fail(400, 'Kod muddati tugagan, yangi kod so‘rang')
+    if (code !== CODE) { otp.tries -= 1; fail(400, `Kod noto‘g‘ri. Yana ${otp.tries} ta urinish qoldi`) }
+    otps.delete(number)
+    let customer = customers.find((x) => x.phone === number)
+    if (!customer) customers.push((customer = { id: id(), phone: number, full_name: null, is_blocked: false, createdAt: now() }))
+    if (customer.is_blocked) fail(403, BLOCKED)
+    const t = `cust.${token()}`
+    customerTokens.set(t, { id: id(), customer, user_agent: c.req.headers['user-agent'] ?? null, created_at: now(), last_used_at: now() })
+    return { customer_token: t, expires_in: 2592000, customer: { id: customer.id, phone: number, full_name: customer.full_name } }
+  }],
+  ['GET', '/customer/me', (c) => customerView(customerOf(c.req).customer)],
+  ['PUT', '/customer/me', (c) => { const s = customerOf(c.req); s.customer.full_name = text(dto(c.body, ['full_name']).full_name, 2, 150, 'F.I.O.'); return customerView(s.customer) }],
+  ['POST', '/customer/session/refresh', (c) => {
+    const s = customerOf(c.req)
+    dto(c.body, [])
+    const t = `cust.${token()}`
+    customerTokens.delete(bearer(c.req))
+    customerTokens.set(t, s)
+    return { customer_token: t, expires_in: 2592000 }
+  }],
+  ['GET', '/customer/sessions', (c) => { const s = customerOf(c.req); return [...customerTokens.values()].filter((x) => x.customer === s.customer).map(({ customer, ...x }) => ({ ...x, current: x.id === s.id && Boolean(customer) })) }],
+  ['DELETE', '/customer/sessions/:id', (c) => { const s = customerOf(c.req); closeSessions((t, x) => x.customer === s.customer && x.id === Number(c.p.id)); return { message: 'ok' } }],
+  ['POST', '/customer/logout', (c) => { const s = customerOf(c.req); const { all } = dto(c.body, ['all']); closeSessions((t, x) => (all ? x.customer === s.customer : x === s)); return { message: 'ok' } }],
+  ['POST', '/customer/addresses', (c) => {
+    const { customer } = customerOf(c.req)
+    const a = { id: id(), ...addressBody(c.body) }
+    if ((customer.addresses ??= []).length >= 10) fail(400, 'Ko‘pi bilan 10 ta manzil saqlash mumkin')
+    customer.addresses.push(a)
+    return a
+  }],
+  ['PUT', '/customer/addresses/:id', (c) => Object.assign(find(customerOf(c.req).customer.addresses ?? [], c.p.id, 'Manzil topilmadi'), addressBody(c.body))],
+  ['DELETE', '/customer/addresses/:id', (c) => { const { customer } = customerOf(c.req); const a = find(customer.addresses ?? [], c.p.id, 'Manzil topilmadi'); customer.addresses = customer.addresses.filter((x) => x !== a); return { message: 'ok' } }],
+  ['GET', '/orders/delivery-quote', (c) => (process.env.QUOTE === 'off' ? fail(404, 'Cannot GET /api/orders/delivery-quote') : quote(Number(c.q.get('lat') ?? NaN), Number(c.q.get('lng') ?? NaN)))],
+  ['GET', '/payments/methods', () => ({ cash: true, card_on_delivery: true, payme: Boolean(process.env.PAYME), click: false })],
+
+  ['POST', '/orders', (c) => {
+    const s = customerOf(c.req)
+    if (s.customer.is_blocked) fail(403, BLOCKED)
+    const b = dto(c.body, ['type', 'items', 'full_name', 'address_id', 'address', 'lat', 'lng', 'scheduled_at', 'payment_method', 'comment', 'website'])
+    if (!['delivery', 'pickup', 'dine_in'].includes(b.type)) fail(400, ['type noto‘g‘ri'])
+    if (!['cash', 'card_on_delivery', 'payme', 'click'].includes(b.payment_method)) fail(400, ['payment_method noto‘g‘ri'])
+    const name = nameOf(s, b)
+    if ('address_id' in b) {
+      if (b.type !== 'delivery' || 'address' in b || 'lat' in b) fail(400, ['address_id bilan address yuborilmaydi'])
+      const { address, lat, lng } = find(s.customer.addresses ?? [], b.address_id, 'Manzil topilmadi')
+      Object.assign(b, { address, lat, lng })
+    }
+    if (b.type === 'delivery') {
+      text(b.address, 5, 500, 'Manzil')
+      if (typeof b.lat !== 'number' || typeof b.lng !== 'number') fail(400, ['Xaritadan joyni tanlang'])
+      if (km(CAFE, b) > 20) fail(400, 'Manzil juda uzoq: 20 km dan oshmasligi kerak')
+    } else if ('address' in b || 'lat' in b) fail(400, ['Manzil faqat yetkazib berishda'])
+    if (b.scheduled_at && (minutesTo(b.scheduled_at) < 20 || minutesTo(b.scheduled_at) > 7 * 1440)) fail(400, 'Vaqt: kamida 20 daqiqa keyin, ko‘pi bilan 7 kun')
+    if (orders.filter((o) => o.customer_id === s.customer.id && !done(o)).length >= 3) fail(429, 'Sizda 3 ta tugallanmagan buyurtma bor', { retry_after: 60 })
+    const items = lines(b.items)
+    s.customer.full_name = name
+    const { type, address = null, lat = null, lng = null, scheduled_at = null, payment_method, comment = null } = b
+    return { message: 'Order created', order: view(makeOrder(s.customer, { type, address, lat, lng, scheduled_at, payment_method, comment, items })) }
+  }],
+  ['GET', '/orders/track/:token', (c) => view(orders.find((o) => o.track_token === c.p.token) ?? fail(404, 'Buyurtma topilmadi'))],
+  ['GET', '/orders/my', (c) => { const s = customerOf(c.req); return orders.filter((o) => o.customer_id === s.customer.id).slice(0, 50).map(view) }],
+  ['POST', '/orders/my/:id/cancel', (c) => {
+    const s = customerOf(c.req)
+    dto(c.body, ['reason'])
+    const o = find(orders.filter((x) => x.customer_id === s.customer.id), c.p.id)
+    if (!view(o).can_cancel) fail(400, 'Buyurtmani endi bekor qilib bo‘lmaydi')
+    setStatus(o, 'cancelled', null, c.body.reason)
+    return { message: 'ok', order: view(o) }
+  }],
+
+  ['POST', '/reservations', (c) => {
+    const s = customerOf(c.req)
+    if (s.customer.is_blocked) fail(403, BLOCKED)
+    const b = dto(c.body, ['full_name', 'reserved_at', 'guests', 'comment', 'items', 'website', ...(NO_HALLS ? [] : ['table_id'])])
+    const name = nameOf(s, b)
+    if (!/:(00|30):00/.test(b.reserved_at ?? '') || minutesTo(b.reserved_at) < 30 || minutesTo(b.reserved_at) > 30 * 1440) fail(400, 'Vaqt noto‘g‘ri')
+    if (!Number.isInteger(b.guests) || b.guests < 1 || b.guests > 50) fail(400, ['guests: 1–50'])
+    const items = b.items ? lines(b.items) : null
+    // Стол проверяем до создания предзаказа: занят — ничего не создаём.
+    const place = b.table_id == null ? {} : seat({ id: 0, reserved_at: b.reserved_at, guests: b.guests }, b.table_id, true)
+    s.customer.full_name = name
+    const order = items && makeOrder(s.customer, { type: 'dine_in', items, scheduled_at: b.reserved_at })
+    const r = { id: id(), status: 'pending', reserved_at: b.reserved_at, guests: b.guests, comment: b.comment ?? null, table_id: place.table_id ?? null, table: place.table ?? null, table_label: place.table_label ?? null, staff_note: null, order_id: order?.id ?? null, customer_id: s.customer.id, customer_name: name, customer_phone: s.customer.phone, createdAt: now() }
+    reservations.unshift(r)
+    return { message: 'Reservation created', reservation: r }
+  }],
+  ['GET', '/reservations/my', (c) => { const s = customerOf(c.req); return reservations.filter((r) => r.customer_id === s.customer.id) }],
+  ['POST', '/reservations/my/:id/cancel', (c) => { const s = customerOf(c.req); const r = find(reservations.filter((x) => x.customer_id === s.customer.id), c.p.id, 'Bron topilmadi'); r.status = 'cancelled'; return { message: 'ok', reservation: r } }],
+  ['GET', '/reservations', (c) => { staffOf(c.req, ...OFFICE); return paged(reservations.filter((r) => inList(r.status, c.q.get('status')) && between(r.reserved_at, c.q)), c.q) }],
+  ['PATCH', '/reservations/:id', (c) => {
+    staffOf(c.req, ...OFFICE)
+    const r = find(reservations, c.p.id, 'Bron topilmadi')
+    const { table_id, ...rest } = dto(c.body, ['status', 'table_label', 'staff_note', ...(NO_HALLS ? [] : ['table_id'])])
+    if (table_id !== undefined) seat(r, table_id, false)
+    return Object.assign(r, rest)
+  }],
+
+  ['GET', '/theme', () => (themeOn(), theme)],
+  ['GET', '/staff/theme', (c) => (themeOn(), staffOf(c.req, ...ADMINS), theme)],
+  // Оформление сохраняется целиком одним запросом, как зал.
+  ['PUT', '/staff/theme', (c) => (themeOn(), staffOf(c.req, ...ADMINS), Object.assign(theme, themeBody(c.body)))],
+
+  ['GET', '/halls', () => (hallsOn(), hallList(false))],
+  ['GET', '/halls/busy', (c) => {
+    hallsOn()
+    const at = c.q.get('at')
+    if (!at || Number.isNaN(Date.parse(at))) fail(400, ['at: ISO 8601'])
+    return { table_ids: busyTables(at, Number(c.q.get('except')) || 0) }
+  }],
+  ['GET', '/staff/halls', (c) => (hallsOn(), staffOf(c.req, ...OFFICE), hallList(true))],
+  ['POST', '/staff/halls', (c) => {
+    hallsOn()
+    staffOf(c.req, ...ADMINS)
+    if (halls.length >= 20) fail(400, ['Zallar soni 20 tadan oshmasin'])
+    const { items = [], ...meta } = dto(c.body, ['name', 'width', 'length', 'floor', 'walls', 'wall_color', 'is_public', 'sort', 'items'])
+    const h = { id: id(), floor: 'wood', walls: 'full', wall_color: null, is_public: true, sort: Math.max(0, ...halls.map((x) => x.sort)) + 1, ...hallBody(meta), items: [] }
+    h.items = hallItems(h, items)
+    halls.push(h)
+    return hallView(h)
+  }],
+  // Зал сохраняется целиком одним запросом: размеры, название и всё, что в нём стоит.
+  ['PUT', '/staff/halls/:id', (c) => {
+    hallsOn()
+    staffOf(c.req, ...ADMINS)
+    const h = find(halls, c.p.id, 'Zal topilmadi')
+    const { items, ...meta } = dto(c.body, ['name', 'width', 'length', 'floor', 'walls', 'wall_color', 'is_public', 'sort', 'items'])
+    const next = hallBody(meta, h)
+    next.items = hallItems({ ...next, items: h.items }, items)
+    Object.assign(h, next)
+    unseat((tableId) => !halls.some((x) => x.items.some((i) => i.id === tableId && i.kind === 'table')))
+    return hallView(h)
+  }],
+  ['DELETE', '/staff/halls/:id', (c) => {
+    hallsOn()
+    staffOf(c.req, ...ADMINS)
+    const h = find(halls, c.p.id, 'Zal topilmadi')
+    halls.splice(halls.indexOf(h), 1)
+    unseat((tableId) => h.items.some((x) => x.id === tableId))
+    return { message: 'ok' }
+  }],
+
+  ['POST', '/admin/login', (c) => {
+    const { phone: raw, password } = dto(c.body, ['phone', 'password'])
+    const s = staff.find((x) => x.phone === phone(raw) && x.password === password) ?? fail(400, 'Telefon yoki parol noto‘g‘ri')
+    if (!s.is_active) fail(403, 'Akkaunt bloklangan')
+    if (s.role !== 'SUPER_ADMIN') return staffSession(s)
+    const login_token = randomBytes(32).toString('base64url')
+    superLogins.set(login_token, { staff: s, tries: 0, at: Date.now(), sentAt: Date.now(), sent: superBot })
+    return twoFactor(login_token)
+  }],
+  ['POST', '/admin/login/verify', (c) => {
+    const { login_token, code } = dto(c.body, ['login_token', 'code'])
+    const l = superLogin(login_token)
+    if (!l.sent) fail(400, 'Kod hali yuborilmagan. Botni ochib, raqamingizni yuboring.')
+    if (code !== CODE) {
+      l.tries += 1
+      if (l.tries >= 5) { superLogins.delete(login_token); fail(400, 'Urinishlar tugadi. Parol bilan qaytadan kiring.') }
+      fail(400, `Kod noto‘g‘ri. Yana ${5 - l.tries} ta urinish qoldi.`)
+    }
+    superLogins.delete(login_token)
+    return staffSession(l.staff)
+  }],
+  ['POST', '/admin/login/resend', (c) => {
+    const { login_token } = dto(c.body, ['login_token'])
+    const l = superLogin(login_token)
+    const left = Math.ceil(RESEND_IN - (Date.now() - l.sentAt) / 1000)
+    if (left > 0) fail(429, 'Juda ko‘p so‘rov', { retry_after: left })
+    l.sentAt = Date.now()
+    l.sent = superBot
+    return twoFactor(login_token)
+  }],
+  ['POST', '/mock/super-bot', (c) => {
+    superBot = c.body?.linked !== false
+    // Привязал номер — код «приходит» сам, как у настоящего бота.
+    if (superBot) for (const l of superLogins.values()) l.sent = true
+    return { linked: superBot }
+  }],
+  ['POST', '/admin/logout', (c) => { expire((t) => t === bearer(c.req)); return { message: 'ok' } }],
+  ['GET', '/admin/me', (c) => publicStaff(staffOf(c.req))],
+  ['GET', '/admin', (c) => { const me = staffOf(c.req, ...ADMINS); return staff.filter((s) => me.role === 'SUPER_ADMIN' || s.id === me.id || ['OPERATOR', 'COURIER'].includes(s.role)).map(publicStaff) }],
+  ['POST', '/admin', (c) => {
+    const me = staffOf(c.req, ...ADMINS)
+    const b = dto(c.body, ['name', 'phone', 'password', 'role'])
+    if (!OFFICE.includes(b.role)) fail(400, ['role must be one of the following values: SUPER_ADMIN, ADMIN, OPERATOR'])
+    if (me.role === 'ADMIN' && b.role !== 'OPERATOR') fail(403, 'Ruxsat yo‘q')
+    if (!/^(?=.*\p{L})(?=.*\d).{8,}$/u.test(b.password ?? '')) fail(400, ['Parol: kamida 8 belgi, harf va raqam'])
+    const s = { id: id(), ...b, phone: phone(b.phone), is_active: true }
+    staff.push(s)
+    return publicStaff(s)
+  }],
+  ['PUT', '/admin/:id', (c) => {
+    const me = staffOf(c.req, ...ADMINS)
+    const { current_password, ...b } = dto(c.body, ['name', 'phone', 'password', 'is_active', 'current_password'])
+    if ((b.phone || b.password) && current_password !== me.password) fail(400, 'Joriy parol noto‘g‘ri')
+    if (b.phone) b.phone = phone(b.phone)
+    const s = Object.assign(find(staff, c.p.id, 'Topilmadi'), b)
+    if (b.password || b.phone || b.is_active === false) expire((t, x) => x === s && t !== bearer(c.req))
+    return publicStaff(s)
+  }],
+  ['DELETE', '/admin/:id', (c) => { staffOf(c.req, ...ADMINS); const [s] = staff.splice(staff.indexOf(find(staff, c.p.id, 'Topilmadi')), 1); expire((t, x) => x === s); return { message: 'ok' } }],
+
+  ['GET', '/staff/orders/active', (c) => { staffOf(c.req, ...OFFICE); return orders.filter((o) => !done(o)).map(staffView) }],
+  ['GET', '/staff/orders/stats', (c) => {
+    staffOf(c.req, ...ADMINS)
+    const list = orders.filter((o) => between(o.createdAt, c.q))
+    const ok = list.filter((o) => o.status === 'delivered')
+    return { orders_count: list.length, delivered_count: ok.length, revenue: ok.reduce((n, o) => n + view(o).total, 0), cancelled_count: list.filter((o) => o.status === 'cancelled').length, breakdown: ['delivery', 'pickup', 'dine_in'].map((type) => ({ type, count: list.filter((o) => o.type === type).length, total: ok.filter((o) => o.type === type).reduce((n, o) => n + view(o).total, 0) })) }
+  }],
+  ['GET', '/staff/orders', (c) => { staffOf(c.req, ...OFFICE); const q = c.q; return paged(orders.filter((o) => inList(o.status, q.get('status')) && inList(o.type, q.get('type')) && between(o.createdAt, q) && (!q.get('phone') || o.customer_phone.includes(q.get('phone')))).map(staffView), q) }],
+  ['GET', '/staff/orders/:id', (c) => { staffOf(c.req, ...OFFICE); return staffView(find(orders, c.p.id)) }],
+  ['PATCH', '/staff/orders/:id/status', (c) => { const me = staffOf(c.req, ...OFFICE); const b = dto(c.body, ['status', 'note']); const o = find(orders, c.p.id); setStatus(o, b.status, me.name, b.note); return staffView(o) }],
+  ['PATCH', '/staff/orders/:id', (c) => {
+    staffOf(c.req, ...OFFICE)
+    const b = dto(c.body, ['delivery_fee', 'payment_method'])
+    const o = find(orders, c.p.id)
+    if (o.dispatch) fail(400, 'Tez Yetkazga yuborilgan buyurtmani o‘zgartirib bo‘lmaydi')
+    if ('delivery_fee' in b && (o.type !== 'delivery' || o.payment_status === 'paid')) fail(400, 'Yetkazish narxini o‘zgartirib bo‘lmaydi')
+    if ('delivery_fee' in b && TY_ON) fail(400, 'Yetkazish narxini Tez Yetkaz belgilaydi')
+    if (b.payment_method === 'card_on_delivery' && o.type === 'delivery' && TY_ON) fail(400, 'Yetkazib berishda faqat naqd to‘lov mumkin')
+    return staffView(Object.assign(o, b))
+  }],
+  ['POST', '/staff/orders/:id/dispatch', (c) => {
+    staffOf(c.req, ...OFFICE)
+    dto(c.body, [])
+    const o = find(orders, c.p.id)
+    if (o.type !== 'delivery' || !['preparing', 'ready'].includes(o.status)) fail(400, 'Buyurtma tayyorlanayotgan yoki tayyor bo‘lishi kerak')
+    if (['queued', 'sending', 'sent'].includes(o.dispatch?.status)) fail(409, 'Buyurtma allaqachon yuborilgan')
+    dispatch(o)
+    return staffView(o)
+  }],
+  // Стенд: «ответ» Tez Yetkaz по заказу.
+  ['POST', '/mock/ty/:id', (c) => {
+    const o = find(orders, c.p.id)
+    const { event } = dto(c.body, ['event'])
+    if (o.dispatch?.status !== 'sent') fail(400, 'Buyurtma Tez Yetkazda emas')
+    if (event === 'courier' || event === 'assigned') setDispatch(o, { courier_name: 'Jasur', courier_phone: '+998901234567', partner_status: 'assigned', eta_min: 18, last_callback_at: now() })
+    else if (event === 'cancel') { o.by_partner = true; setStatus(o, 'cancelled', 'Tez Yetkaz', 'Tez Yetkaz bekor qildi'); setDispatch(o, { partner_status: 'cancelled', eta_min: null, last_callback_at: now() }) }
+    // «Готов» партнёр не присылает: с «Готовится» заказ у него сразу уходит «В пути».
+    else { if (event === 'on_the_way' && o.status === 'preparing') o.status = 'ready'; setStatus(o, event, 'Tez Yetkaz'); setDispatch(o, { last_callback_at: now(), ...(event === 'on_the_way' ? { partner_status: 'onway', eta_min: 12 } : event === 'delivered' ? { partner_status: 'delivered', eta_min: null } : {}) }) }
+    return staffView(o)
+  }],
+
+  ['GET', '/customer', (c) => { staffOf(c.req, ...OFFICE); const q = (c.q.get('q') ?? '').toLowerCase(); return paged(customers.filter((x) => `${x.phone} ${x.full_name ?? ''}`.toLowerCase().includes(q)), c.q) }],
+  ['PUT', '/customer/:id/block', (c) => { staffOf(c.req, ...ADMINS); const b = dto(c.body, ['is_blocked', 'reason']); if (b.is_blocked) closeSessions((t, x) => x.customer.id === Number(c.p.id)); return Object.assign(find(customers, c.p.id, 'Topilmadi'), { is_blocked: b.is_blocked, block_reason: b.is_blocked ? (b.reason ?? null) : null }) }],
+]
+
+// Немного заказов для панели: новые, неоплаченный онлайн, готовый к выдаче, принятый Tez Yetkaz и не отправленный туда.
+const ali = { id: id(), phone: '+998901112233', full_name: 'Али Валиев', is_blocked: false, createdAt: now() }
+customers.push(ali)
+const some = (...list) => lines(list.map(([i, quantity]) => ({ menu_id: menu[i].id, quantity })))
+makeOrder(ali, { type: 'delivery', items: some([4, 2], [30, 1]), address: '4-микрорайон, дом 12, кв. 5', lat: 40.495, lng: 68.79, comment: 'Без лука' })
+makeOrder(ali, { type: 'pickup', items: some([60, 1]), status: 'ready' })
+makeOrder(ali, { type: 'delivery', items: some([80, 3]), address: 'ул. Навои, 7', lat: 40.486, lng: 68.78, payment_method: 'payme' })
+setDispatch(makeOrder(ali, { type: 'delivery', items: some([100, 1]), address: 'ул. Гагарина, 3', lat: 40.488, lng: 68.782, status: 'preparing' }), { status: 'failed', attempts: 3, last_error: 'Tez Yetkaz javob bermadi (timeout)' })
+
+const lola = { id: id(), phone: '+998935557788', full_name: 'Лола Каримова', is_blocked: false, createdAt: now() }
+customers.push(lola)
+const ago = (min) => new Date(Date.now() - min * 60000).toISOString()
+makeOrder(lola, { type: 'delivery', items: some([12, 1], [45, 2], [70, 1], [90, 1], [110, 2]), address: 'ул. Мустакиллик, 21, подъезд 2, этаж 4', lat: 40.5071, lng: 68.7702, status: 'ready', comment: 'Домофон не работает, позвоните', createdAt: ago(25), dispatch: null })
+setDispatch(orders[0], { status: 'sent', attempts: 1, sent_at: ago(20), external_id: String(118000 + orders[0].id), partner_status: 'assigned', eta_min: 18, courier_name: 'Jasur', courier_phone: '+998901234567', last_callback_at: ago(3) })
+// Заказ ко времени: подтверждён, но в Tez Yetkaz уйдёт позже.
+const later = makeOrder(lola, { type: 'delivery', items: some([52, 2]), address: 'ул. Бобура, 15', lat: 40.492, lng: 68.775, status: 'preparing', scheduled_at: new Date(Date.now() + 3 * 3600000).toISOString(), createdAt: ago(8) })
+setDispatch(later, { status: 'queued', attempts: 0, next_attempt_at: new Date(Date.now() + 135 * 60000).toISOString() })
+makeOrder(lola, { type: 'dine_in', items: some([20, 2]), createdAt: ago(14) })
+const past = makeOrder(lola, { type: 'delivery', items: some([33, 1]), address: 'ул. Навои, 40', lat: 40.5, lng: 68.78, status: 'delivered', createdAt: ago(130) })
+setDispatch(past, { status: 'sent', attempts: 1, sent_at: ago(125), external_id: String(118000 + past.id), partner_status: 'delivered', courier_name: 'Jasur', courier_phone: '+998901234567' })
+past.history.push({ id: id(), status: 'delivered', changed_by: 'Tez Yetkaz', note: null, createdAt: ago(90) })
+for (const [h, status, guests, who] of [[5, 'pending', 4, ali], [29, 'pending', 8, lola], [30, 'confirmed', 2, ali]]) {
+  const at = new Date(Math.ceil((Date.now() + h * 3600000) / 1800000) * 1800000).toISOString()
+  reservations.push({ id: id(), status, reserved_at: at, guests, comment: guests > 5 ? 'День рождения, нужен торт' : null, table_label: status === 'confirmed' ? 'Стол 3' : null, staff_note: null, order_id: null, customer_id: who.id, customer_name: who.full_name, customer_phone: who.phone, createdAt: now() })
+}
+
+// Залы для стенда: основной, терраса и кухня (кухню гости не видят).
+{
+  const it = (kind, x, y, width, depth, more = {}) => ({ id: id(), kind, x, y, width, depth, rotation: 0, label: null, seats: null, shape: null, is_bookable: false, style: null, color: null, ...more })
+  const t = (label, x, y, seats, shape = 'rect', width = seats > 4 ? 160 : 80, depth = 80, more = {}) => it('table', x, y, shape === 'round' ? Math.max(width, 90) : width, shape === 'round' ? Math.max(width, 90) : depth, { label, seats, shape, is_bookable: true, ...more })
+  halls.push({
+    id: id(), name: 'Основной зал', sort: 1, width: 1200, length: 800, floor: 'parquet', walls: 'full', wall_color: null, is_public: true,
+    items: [
+      it('door', 600, 800, 160, 14, { rotation: 180, style: 'double' }), it('window', 170, 0, 160, 14), it('window', 430, 0, 160, 14), it('window', 690, 0, 160, 14), it('window', 0, 420, 200, 14, { rotation: 270 }),
+      it('reception', 640, 640, 180, 60, { rotation: 180 }), it('bar', 1010, 110, 320, 70), it('shelf', 1010, 25, 320, 40), it('carpet', 330, 330, 420, 300),
+      t('1', 170, 170, 2, 'round'), t('2', 430, 170, 4), t('3', 690, 170, 4), t('4', 170, 420, 4, 'round', 110, 110, { style: 'marble' }), t('5', 440, 420, 6), t('6', 740, 420, 6),
+      t('7', 1040, 400, 8, 'rect', 220, 90, { rotation: 90, style: 'dark', color: 'orange' }), t('8', 190, 660, 2), t('VIP', 960, 690, 6, 'round', 130, 130, { is_bookable: false, style: 'marble', color: 'purple' }),
+      it('sofa', 60, 420, 220, 80, { rotation: 270 }), it('plant', 50, 50, 60, 60, { style: 'palm' }), it('plant', 1150, 750, 60, 60), it('plant', 50, 750, 70, 70, { style: 'flowers' }), it('column', 600, 400, 50, 50),
+      it('fence', 900, 595, 310, 8, { style: 'rope' }), it('fence', 745, 690, 180, 8, { rotation: 90, style: 'rope' }), it('zone', 960, 695, 410, 190, { label: 'VIP-зона', color: 'purple' }), it('stage', 400, 700, 240, 160),
+      it('lamp', 60, 570, 45, 45), it('lamp', 440, 420, 50, 50, { style: 'pendant' }), it('lamp', 740, 420, 50, 50, { style: 'pendant' }), it('lamp', 960, 690, 50, 50, { style: 'pendant', color: 'pink' }), it('tv', 1150, 560, 140, 30, { rotation: 90 }),
+    ],
+  })
+  halls.push({
+    id: id(), name: 'Терраса', sort: 2, width: 900, length: 600, floor: 'wood', walls: 'low', wall_color: null, is_public: true,
+    items: [
+      t('T1', 180, 160, 4, 'round', 100, 100, { color: 'green' }), t('T2', 450, 160, 4, 'round', 100, 100, { color: 'green' }), t('T3', 720, 160, 4, 'round', 100, 100, { color: 'green' }), t('T4', 300, 420, 6, 'rect', 160, 80, { color: 'green' }), t('T5', 620, 420, 6, 'rect', 160, 80, { color: 'green' }),
+      it('plant', 50, 550, 80, 80, { style: 'tree' }), it('plant', 850, 550, 80, 80, { style: 'tree' }), it('plant', 50, 50, 70, 70, { style: 'flowers' }), it('plant', 850, 50, 70, 70, { style: 'flowers' }),
+      it('fence', 450, 290, 420, 8, { style: 'planter' }), it('door', 0, 300, 100, 14, { rotation: 270, style: 'arch' }), it('lamp', 315, 60, 45, 45), it('lamp', 585, 60, 45, 45), it('armchair', 800, 420, 80, 80, { rotation: 90, color: 'beige' }),
+    ],
+  })
+  halls.push({
+    id: id(), name: 'Кухня', sort: 3, width: 600, length: 400, floor: 'tile', walls: 'full', wall_color: 'gray', is_public: false,
+    items: [
+      it('door', 600, 300, 90, 14, { rotation: 90 }), it('appliance', 60, 45, 90, 70, { style: 'fridge' }), it('appliance', 170, 45, 120, 70), it('appliance', 300, 45, 120, 70), it('appliance', 430, 45, 120, 70, { style: 'sink' }),
+      it('appliance', 300, 220, 300, 70, { style: 'worktop' }), it('shelf', 45, 250, 200, 40, { rotation: 270 }), it('appliance', 150, 355, 160, 70, { rotation: 180, style: 'coffee' }), it('zone', 470, 320, 220, 130, { label: 'Выдача', color: 'orange' }),
+    ],
+  })
+  // Подтверждённая бронь стенда сидит за столом 3: на её время он занят.
+  const sitting = reservations.find((r) => r.status === 'confirmed')
+  if (sitting) seat(sitting, halls[0].items.find((x) => x.label === '3').id, false)
+}
+
+// ---------- сокет (ТЗ, B8): сравниваем заказы и брони до и после запроса и рассылаем отличия ----------
+const copyState = () => ({
+  orders: new Map(orders.map((o) => [o.id, { ...o }])),
+  reservations: new Map(reservations.map((r) => [r.id, { ...r }])),
+})
+/** Изменение не из запроса (таймер Tez Yetkaz): рассылаем его так же. */
+function live(change) {
+  const before = copyState()
+  change()
+  announce(before)
+}
+function announce(before) {
+  const office = io.to('office')
+  for (const o of orders) {
+    const old = before.orders.get(o.id)
+    const unpaid = online(o) && o.payment_status !== 'paid'
+    const sent = (was, d) => d && was?.status !== d.status
+    const reason = !old ? (unpaid ? 'awaiting_payment' : 'created')
+      : old.status !== o.status ? (o.status !== 'cancelled' ? 'status' : o.by_partner ? 'partner_cancelled' : 'cancelled')
+      : old.payment_status !== o.payment_status ? 'paid'
+      : sent(old.dispatch, o.dispatch) && o.dispatch.status === 'failed' ? 'dispatch_failed'
+      : sent(old.dispatch, o.dispatch) && o.dispatch.status === 'sent' ? 'dispatch_sent'
+      : old.dispatch?.courier_name !== o.dispatch?.courier_name ? 'courier'
+      : old.delivery_fee !== o.delivery_fee || old.payment_method !== o.payment_method ? 'edited'
+      : old.dispatch !== o.dispatch ? 'status' : null
+    if (!reason) continue
+    const { id, status, type, source, payment_method, payment_status, customer_name, scheduled_at } = o
+    office.emit(reason === 'created' || reason === 'paid' ? 'order:new' : 'order:updated', { id, status, type, source, total: o.items_total + o.delivery_fee, payment_method, payment_status, customer_name, scheduled_at, reason })
+  }
+  for (const x of reservations) {
+    const old = before.reservations.get(x.id)
+    const { id, status, reserved_at, guests, customer_name } = x
+    if (!old || old.status !== status) office.emit(old ? 'reservation:updated' : 'reservation:new', { id, status, reserved_at, guests, customer_name })
+  }
+}
+/** Вышел, сменили пароль или заблокировали — токен больше не действует, соединение закрываем. */
+function expire(who) {
+  for (const [t, s] of staffTokens) if (who(t, s)) staffTokens.delete(t)
+  for (const socket of io.sockets.values()) {
+    if (staffTokens.has(socket.handshake.auth.token)) continue
+    socket.emit('session:expired')
+    socket.disconnect(true)
+  }
+}
+
+const server = http
+  .createServer(async (req, res) => {
+    const url = new URL(req.url, `http://localhost:${PORT}`)
+    res.setHeader('Access-Control-Allow-Origin', req.headers.origin ?? '*')
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS')
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization')
+    if (req.method === 'OPTIONS') return res.writeHead(204).end()
+    const reply = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+    try {
+      const photo = photos.get(decodeURIComponent(url.pathname.slice(1)))
+      if (photo) return res.writeHead(200, { 'Content-Type': photo.type }).end(photo.data)
+      const body = await readBody(req)
+      const path = url.pathname.replace(/^\/api/, '')
+      for (const [method, pattern, handler] of routes) {
+        if (method !== req.method) continue
+        const match = path.match(new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`))
+        if (!match || (match.groups?.id && !/^\d+$/.test(match.groups.id))) continue
+        if (method !== 'GET') console.log(method, path, JSON.stringify(body).replace(/("(?:current_)?password":")[^"]*/g, '$1***'))
+        const before = method === 'GET' ? null : copyState()
+        const answer = handler({ req, body, p: match.groups ?? {}, q: url.searchParams })
+        if (before) announce(before)
+        return reply(method === 'POST' ? 201 : 200, answer)
+      }
+      fail(404, `Cannot ${req.method} ${url.pathname}`)
+    } catch (err) {
+      if (!(err instanceof Fail)) console.error(err)
+      reply(err.status ?? 500, { statusCode: err.status ?? 500, error: 'Error', ...(err.body ?? { message: 'Internal server error' }), path: url.pathname, timestamp: now() })
+    }
+  })
+  .listen(PORT, () => console.log(`Стенд: http://localhost:${PORT}/api`))
+
+const io = new Server(server, { cors: { origin: true, credentials: true } }).of('/staff')
+io.use((socket, next) => next(staffTokens.get(socket.handshake.auth.token)?.is_active ? undefined : new Error('unauthorized')))
+io.on('connection', (socket) => {
+  const s = staffTokens.get(socket.handshake.auth.token)
+  socket.join('office')
+  // Не больше пяти соединений на сотрудника: шестое вытесняет самое старое.
+  const same = [...io.sockets.values()].filter((x) => staffTokens.get(x.handshake.auth.token) === s)
+  if (same.length > 5) same[0].disconnect(true)
+  socket.emit('ready', { id: s.id, role: s.role })
+})

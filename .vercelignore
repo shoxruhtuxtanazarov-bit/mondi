@@ -1,0 +1,4 @@
+# Что не нужно отправлять на Vercel.
+.netlify
+.next
+node_modules

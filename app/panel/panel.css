@@ -1,0 +1,10 @@
+/* Панель сотрудников рисует Chakra UI (components/panel/theme.ts). Здесь только то, что видно до её загрузки. */
+body { margin: 0; background: #eaf2f5; font-family: var(--font-body), system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+.mark { display: block; width: 108px; aspect-ratio: 923 / 324; background: #0093b5; -webkit-mask: url(/logo-teal.png) center / contain no-repeat; mask: url(/logo-teal.png) center / contain no-repeat; }
+.mark--light { background: #fff; }
+.splash { min-height: 100dvh; display: grid; place-items: center; }
+.splash .mark { width: 168px; animation: splash 1.5s ease-in-out infinite; }
+@keyframes splash { 50% { opacity: 0.45; transform: scale(0.96); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

@@ -1,36 +1,85 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Сайт Mondi Cafe
 
-## Getting Started
+Next.js 16, React 19, 3D-чашка готовыми кадрами. Русская версия — `/ru`, узбекская — `/uz`.
 
-First, run the development server:
+## Запуск
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev      # разработка, http://localhost:3000
+npm run build    # сборка
+npm start        # запуск собранного сайта
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Свой сервер
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Нужен Node.js 20.9 или новее.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+git clone <адрес репозитория> mondi && cd mondi
+cp .env.example .env.local   # вписать NEXT_PUBLIC_SITE_URL — адрес сайта в интернете
+npm ci
+npm run build
+npm start -- -p 3000         # сайт на порту 3000; наружу его отдаёт nginx
+```
 
-## Learn More
+Чтобы сайт не останавливался, запускайте его через pm2 или systemd, например
+`pm2 start npm --name mondi -- start -- -p 3000`. Обновление: `git pull && npm ci && npm run build`,
+потом перезапуск (`pm2 restart mondi`).
 
-To learn more about Next.js, take a look at the following resources:
+Переменные с `NEXT_PUBLIC_` вписываются в сайт при сборке: после их смены нужна новая сборка.
+Адрес нового сайта нужно добавить в список CORS на backend, иначе заказы, брони и вход не заработают.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Backend
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Заказы, брони, оплата и панель работают через backend кафе, браузер обращается к нему напрямую.
+Адрес по умолчанию — `https://dev.mondicafe.uz/api`, меняется переменной `NEXT_PUBLIC_API_URL`
+(после смены сайт нужно пересобрать).
 
-## Deploy on Vercel
+Backend отвечает браузеру только на разрешённых адресах (список CORS на backend): сейчас это
+`https://mondicafe.uz`, адрес на Vercel и `localhost`. На новом домене запросы не пройдут, пока его
+не добавят в этот список. Для разработки без настоящего сервера есть тестовый стенд, см. ниже.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Код для подтверждения телефона приходит гостю от Telegram-бота, бот настраивается на backend.
+Пока `GET /customer/telegram` отвечает `enabled: false`, сайт вместо кнопки заказа показывает телефон кафе.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Панель сотрудников — `/panel`
+
+| Роль | Что видит |
+| --- | --- |
+| SUPER_ADMIN, ADMIN | заказы, архив, брони, клиенты, стоп-лист, отчёт, сотрудники |
+| OPERATOR | заказы, архив, брони, клиенты |
+| COURIER | только экран курьера |
+
+Блюда, категории, фон, официанты и отзывы по-прежнему правятся в прежней админ-панели.
+
+## Тестовый стенд
+
+Проверяйте изменения на стенде, а не на настоящем кафе. Нужны два окна терминала:
+
+```bash
+npm run mock       # ненастоящий backend, живёт в памяти
+npm run dev:mock   # сайт, подключённый к нему: http://localhost:5195
+```
+
+Код из «Telegram» всегда `12345`, тестовые сотрудники и пароль — в начале `scripts/mock-api.mjs`.
+
+## Меню
+
+Блюда и цены сайт берёт у backend и обновляет раз в 5 минут, наличие блюд проверяет сразу.
+Когда появились новые блюда, запустите `npm run menu`: он сожмёт их фото и обновит запасную копию меню.
+
+## Где что менять
+
+| Что | Где |
+| --- | --- |
+| Телефон, адрес, часы работы, соцсети | `lib/site.ts` |
+| Тексты на русском и узбекском | `lib/i18n.ts` |
+| Названия и порядок категорий | `lib/categories.ts` |
+| Цвета и стили | `app/globals.css` |
+| 3D-чашка на главной | сцена — `scripts/cup/scene.js`, затем `npm run cup` (нужен Google Chrome); показ — `components/home/Cup.tsx` |
+| Рисунок на пенке | `scripts/make-latte.mjs`, затем `npm run latte` и `npm run cup` |
+| Профиль гостя | `components/Profile.tsx` |
+| Точка кафе на картах | `geo` в `lib/site.ts` |
+| Определение места гостя | `lib/geo.ts`, карта — `components/MapPicker.tsx` |
+| Иконки и картинка для соцсетей | `scripts/make-brand.mjs`, затем `npm run brand` |

@@ -1,0 +1,7 @@
+# Настройки Netlify: как собрать сайт и что выложить.
+[build]
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "22"
