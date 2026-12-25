@@ -4,19 +4,20 @@ import { Activity, useCallback, useEffect, useMemo, useState, type ReactNode } f
 import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
 import { Avatar, Box, Button, Center, Drawer, Flex, Grid, Heading, HStack, IconButton, Kbd, Portal, Stack, Text } from '@chakra-ui/react'
-import { Archive as ArchiveIcon, CalendarDays, ChartColumn, ClipboardList, Ellipsis, IdCard, LayoutGrid, LogOut, Search, Sparkles, Users as UsersIcon, UtensilsCrossed, WifiOff, type LucideIcon } from 'lucide-react'
+import { Archive as ArchiveIcon, CalendarDays, ChartColumn, ClipboardList, Ellipsis, IdCard, LayoutGrid, LogOut, Search, Sparkles, Star, Users as UsersIcon, UtensilsCrossed, WifiOff, type LucideIcon } from 'lucide-react'
 import { motion, MotionConfig } from 'motion/react'
 import { errorText, pages, query, rows } from '@/lib/api'
 import { bySort, cafeDay, FIRST, goTo, usePanel, useTicker, warm, type Role, type StaffOrder } from './core'
 import { LiveLost, pollEvery, SoundButton, useAlarm, useHeard, useHidden, useLiveEvent, useSoon } from './live'
+import { IntakeBanner, IntakeButton, IntakeDialog, useIntake } from './intake'
 import { Board, OrderDialog } from './orders'
 import { Palette } from './Palette'
 import { Await, ROLE_TONE } from './ui'
 
-export type Section = 'orders' | 'archive' | 'bookings' | 'customers' | 'menu' | 'halls' | 'theme' | 'stats' | 'users'
-const ADMIN: Section[] = ['orders', 'archive', 'bookings', 'customers', 'menu', 'halls', 'theme', 'stats', 'users']
+export type Section = 'orders' | 'archive' | 'bookings' | 'customers' | 'menu' | 'halls' | 'theme' | 'stats' | 'reviews' | 'users'
+const ADMIN: Section[] = ['orders', 'archive', 'bookings', 'customers', 'menu', 'halls', 'theme', 'stats', 'reviews', 'users']
 export const ACCESS: Record<Role, Section[]> = { SUPER_ADMIN: ADMIN, ADMIN, OPERATOR: ['orders', 'archive', 'bookings', 'customers'], COURIER: [] }
-export const SECTION_ICON: Record<Section, LucideIcon> = { orders: ClipboardList, archive: ArchiveIcon, bookings: CalendarDays, customers: UsersIcon, menu: UtensilsCrossed, halls: LayoutGrid, theme: Sparkles, stats: ChartColumn, users: IdCard }
+export const SECTION_ICON: Record<Section, LucideIcon> = { orders: ClipboardList, archive: ArchiveIcon, bookings: CalendarDays, customers: UsersIcon, menu: UtensilsCrossed, halls: LayoutGrid, theme: Sparkles, stats: ChartColumn, reviews: Star, users: IdCard }
 export const sectionHref = (key: Section) => (key === 'orders' ? '/panel' : `/panel/${key}`)
 
 // Доска заказов появляется сразу, код остальных разделов догружается следом (см. ready).
@@ -30,6 +31,7 @@ const VIEWS: Record<Section, React.ComponentType> = {
   halls: dynamic(() => import('./halls').then((m) => m.Halls), { ssr: false, loading }),
   theme: dynamic(() => import('./decor').then((m) => m.Decor), { ssr: false, loading }),
   stats: dynamic(() => import('./stats').then((m) => m.Stats), { ssr: false, loading }),
+  reviews: dynamic(() => import('./reviews').then((m) => m.Reviews), { ssr: false, loading }),
   users: dynamic(() => import('./users').then((m) => m.Users), { ssr: false, loading }),
 }
 
@@ -53,6 +55,9 @@ export function Office({ langs, onLogout, onOrders, opened, onCloseOrder }: Prop
   const [offline, setOffline] = useState('')
   const [finding, setFinding] = useState(false)
   const [more, setMore] = useState(false)
+  // Приём заказов с сайта: кнопка в шапке и напоминание видны из любого раздела.
+  const intake = useIntake()
+  const [intakeOpen, setIntakeOpen] = useState(false)
   const sound = useAlarm()
   const { alarm } = sound
   const heard = useHeard()
@@ -83,7 +88,7 @@ export function Office({ langs, onLogout, onOrders, opened, onCloseOrder }: Prop
         warm('menu', rows(dishes))
         warm('category', rows<{ id: number; sort?: number | null }>(categories).sort(bySort))
       } else if (key === 'users') warm('users', rows(await call('/admin')))
-      else if (key === 'halls' || key === 'theme') return
+      else if (key === 'halls' || key === 'theme' || key === 'reviews') return
       else if (key !== 'orders') warm(FIRST[key](), await call(FIRST[key]()))
     }
     void (async () => {
@@ -193,12 +198,14 @@ export function Office({ langs, onLogout, onOrders, opened, onCloseOrder }: Prop
         <Box as="main" minW="0" px={{ base: '4', md: '6', xl: '8' }} pt={{ base: '4', md: '6' }} pb={{ base: 'calc(96px + env(safe-area-inset-bottom))', lg: '12' }}>
           <Flex align="center" gap="3" mb="5" wrap="wrap">
             <Heading as="h1" size={{ base: '2xl', md: '3xl' }} mr="auto">{t.sections[section]}</Heading>
+            <IntakeButton intake={intake} onOpen={() => setIntakeOpen(true)} />
             <SoundButton sound={sound} />
             <Button variant="outline" bg="white" color="gray.600" rounded="full" px={{ base: '0', md: '4' }} minW="10" aria-label={t.findAll} onClick={() => setFinding(true)}>
               <Search /> <Text hideBelow="md" fontWeight="500">{t.find}</Text> <Kbd size="sm" hideBelow="md">⌘K</Kbd>
             </Button>
           </Flex>
           {!offline && <LiveLost />}
+          <IntakeBanner intake={intake} />
           {offline && (
             <HStack role="alert" mb="4" p="3.5" gap="3" rounded="l2" bg="red.600" color="white" fontWeight="600" animation="rise .3s"><WifiOff size={20} /> {orders ? t.offline : offline}</HStack>
           )}
@@ -235,6 +242,7 @@ export function Office({ langs, onLogout, onOrders, opened, onCloseOrder }: Prop
         </Portal>
       </Drawer.Root>
 
+      {intakeOpen && <IntakeDialog intake={intake} onClose={() => setIntakeOpen(false)} />}
       {finding && <Palette sections={allowed} onClose={() => setFinding(false)} />}
       {opened !== null && <OrderDialog key={opened} id={opened} onClose={onCloseOrder} />}
     </MotionConfig>

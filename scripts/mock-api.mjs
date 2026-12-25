@@ -143,6 +143,11 @@ function staffOf(req, ...roles) {
 const OFFICE = ['SUPER_ADMIN', 'ADMIN', 'OPERATOR']
 const ADMINS = ['SUPER_ADMIN', 'ADMIN']
 const publicStaff = (s) => ({ ...s, password: undefined })
+/** Кто из сотрудников сделал действие: в ответах о брони. */
+const actor = (s) => ({ id: s.id, name: s.name, role: s.role })
+/** Гостю не показываем, кто из сотрудников занимался его бронью. */
+const STAFF_ONLY = ['source', 'created_by', 'seated_by', 'by_staff']
+const forGuest = (r) => Object.fromEntries(Object.entries(r).filter(([key]) => !STAFF_ONLY.includes(key)))
 
 const LABEL = { pending: 'Kutilmoqda', preparing: 'Tayyorlanmoqda', ready: 'Tayyor', on_the_way: 'Yo‘lda', delivered: 'Yetkazildi', cancelled: 'Bekor qilindi' }
 const STAGE = { new: 'Kuryer kutilmoqda', assigned: 'Kuryer restoranga yo‘lda', onway: 'Kuryer sizga yo‘lda', delivered: 'Yetkazildi', cancelled: 'Bekor qilindi' }
@@ -361,6 +366,92 @@ function seat(r, tableId, guest) {
 }
 const unseat = (gone) => { for (const r of reservations) if (r.table_id && gone(r.table_id)) Object.assign(r, { table_id: null, table: null }) }
 
+/* ---------- приём заказов и броней: каждую услугу можно на время остановить ---------- */
+
+const SERVICES = ['delivery', 'pickup', 'dine_in', 'booking']
+const ordering = Object.fromEntries(SERVICES.map((key) => [key, { is_open: true, reopen_at: null, message_uz: null, message_ru: null, updated_by: null, updated_at: null }]))
+/** Время открытия пришло — услуга открывается сама, без сигнала в сокет. */
+function reopenDue() {
+  for (const key of SERVICES) {
+    const s = ordering[key]
+    if (!s.is_open && s.reopen_at && Date.parse(s.reopen_at) <= Date.now()) Object.assign(s, { is_open: true, reopen_at: null, message_uz: null, message_ru: null })
+  }
+}
+const orderingView = (forStaff) => {
+  reopenDue()
+  return Object.fromEntries(SERVICES.map((key) => {
+    const { updated_by, updated_at, ...open } = ordering[key]
+    return [key, forStaff ? { ...open, updated_by, updated_at } : open]
+  }))
+}
+/** Гость прислал заказ или бронь, а услуга остановлена. */
+function mustBeOpen(key) {
+  reopenDue()
+  if (!ordering[key].is_open) fail(400, ordering[key].message_uz || 'Vaqtincha to‘xtatilgan', { error: 'OrderingClosed' })
+}
+function patchOrdering(body, me) {
+  const b = dto(body, SERVICES)
+  const next = {}
+  for (const key of SERVICES) {
+    if (b[key] === undefined) continue
+    const one = dto(b[key], ['is_open', 'reopen_at', 'message_uz', 'message_ru'])
+    if (typeof one.is_open !== 'boolean') fail(400, [`${key}.is_open: true yoki false`])
+    if (one.is_open) { next[key] = { is_open: true, reopen_at: null, message_uz: null, message_ru: null }; continue }
+    const at = one.reopen_at == null ? null : Date.parse(one.reopen_at)
+    if (at !== null && (Number.isNaN(at) || at <= Date.now() || at > Date.now() + 30 * 86_400_000)) fail(400, [`${key}.reopen_at: kelajakda, 30 kundan oshmasin`])
+    const reason = (v, label) => (v == null || v === '' ? null : typeof v === 'string' && v.length <= 200 ? v.trim() : fail(400, [`${label}: 200 belgigacha`]))
+    next[key] = { is_open: false, reopen_at: at === null ? null : new Date(at).toISOString(), message_uz: reason(one.message_uz, 'message_uz'), message_ru: reason(one.message_ru, 'message_ru') }
+  }
+  // Проверили всё — только теперь меняем: запрос либо проходит целиком, либо не меняет ничего.
+  for (const key of Object.keys(next)) Object.assign(ordering[key], next[key], { updated_by: actor(me), updated_at: now() })
+  if (Object.keys(next).length) io.to('office').emit('ordering:updated', {})
+  return orderingView(true)
+}
+
+/* ---------- отзывы и официанты ---------- */
+
+const COMMENTS_PER_MINUTE = 6
+const comments = []
+const employees = []
+const aboutCafe = (x) => x.target_type === 'restaurant'
+const aboutWaiter = (employeeId) => (x) => x.target_type === 'employee' && x.target_id === employeeId
+const cafeDate = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' }).format(new Date(iso))
+/** Понедельник недели, в которую попадает день. */
+const weekStart = (day) => {
+  const d = new Date(`${day}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7))
+  return d.toISOString().slice(0, 10)
+}
+function inSpan(iso, span, value) {
+  if (!span) return true
+  const day = cafeDate(iso)
+  if (span === 'day') return /^\d{4}-\d{2}-\d{2}$/.test(value) ? day === value : fail(400, ['Sana: YYYY-MM-DD'])
+  if (span === 'week') return /^\d{4}-\d{2}-\d{2}$/.test(value) ? weekStart(day) === weekStart(value) : fail(400, ['Sana: YYYY-MM-DD'])
+  if (span === 'month') return /^\d{4}-\d{2}$/.test(value) ? day.startsWith(value) : fail(400, ['Oy: YYYY-MM'])
+  if (span === 'year') return /^\d{4}$/.test(value) ? day.startsWith(value) : fail(400, ['Yil: YYYY'])
+  return fail(404, 'Not found')
+}
+/** Как на сервере: средняя оценка строкой с двумя знаками, отзывы от старых к новым. */
+function commentList(mine, span, value) {
+  const list = comments.filter((x) => mine(x) && inSpan(x.createdAt, span, value))
+  const totalRating = list.reduce((sum, x) => sum + x.rating, 0)
+  return { totalComments: list.length, totalRating, avgRating: list.length ? (totalRating / list.length).toFixed(2) : 0, comments: list }
+}
+function waiterView(e, span, value) {
+  const { totalComments, avgRating } = commentList(aboutWaiter(e.id), span, value)
+  return { ...e, totalComments, avgRating }
+}
+function employeeBody(body, isNew) {
+  const b = dto(body, ['full_name', 'phone_number', 'role', 'birthday'])
+  const out = {}
+  if (isNew || b.full_name !== undefined) out.full_name = text(b.full_name, 2, 100, 'full_name')
+  if (isNew || b.phone_number !== undefined) out.phone_number = /^\+998\d{9}$/.test(b.phone_number ?? '') ? b.phone_number : fail(400, ['phone_number: +998XXXXXXXXX'])
+  if (isNew || b.role !== undefined) out.role = text(b.role ?? 'ofitsiant', 2, 50, 'role')
+  if (b.birthday !== undefined) out.birthday = b.birthday === null || /^\d{4}-\d{2}-\d{2}$/.test(b.birthday) ? b.birthday : fail(400, ['birthday: YYYY-MM-DD'])
+  else if (isNew) out.birthday = null
+  return out
+}
+
 const routes = [
   ['GET', '/menu', () => menu.filter(onSale)],
   ['GET', '/category', () => categories.filter((c) => !c.is_archived)],
@@ -433,6 +524,7 @@ const routes = [
     const b = dto(c.body, ['type', 'items', 'full_name', 'address_id', 'address', 'lat', 'lng', 'scheduled_at', 'payment_method', 'comment', 'website'])
     if (!['delivery', 'pickup', 'dine_in'].includes(b.type)) fail(400, ['type noto‘g‘ri'])
     if (!['cash', 'card_on_delivery', 'payme', 'click'].includes(b.payment_method)) fail(400, ['payment_method noto‘g‘ri'])
+    mustBeOpen(b.type)
     const name = nameOf(s, b)
     if ('address_id' in b) {
       if (b.type !== 'delivery' || 'address' in b || 'lat' in b) fail(400, ['address_id bilan address yuborilmaydi'])
@@ -466,6 +558,8 @@ const routes = [
     const s = customerOf(c.req)
     if (s.customer.is_blocked) fail(403, BLOCKED)
     const b = dto(c.body, ['full_name', 'reserved_at', 'guests', 'comment', 'items', 'website', ...(NO_HALLS ? [] : ['table_id'])])
+    // Блюда к брони зависят от самой брони, а не от «заказа в зале».
+    mustBeOpen('booking')
     const name = nameOf(s, b)
     if (!/:(00|30):00/.test(b.reserved_at ?? '') || minutesTo(b.reserved_at) < 30 || minutesTo(b.reserved_at) > 30 * 1440) fail(400, 'Vaqt noto‘g‘ri')
     if (!Number.isInteger(b.guests) || b.guests < 1 || b.guests > 50) fail(400, ['guests: 1–50'])
@@ -474,17 +568,17 @@ const routes = [
     const place = b.table_id == null ? {} : seat({ id: 0, reserved_at: b.reserved_at, guests: b.guests }, b.table_id, true)
     s.customer.full_name = name
     const order = items && makeOrder(s.customer, { type: 'dine_in', items, scheduled_at: b.reserved_at })
-    const r = { id: id(), status: 'pending', reserved_at: b.reserved_at, guests: b.guests, comment: b.comment ?? null, table_id: place.table_id ?? null, table: place.table ?? null, table_label: place.table_label ?? null, staff_note: null, order_id: order?.id ?? null, customer_id: s.customer.id, customer_name: name, customer_phone: s.customer.phone, createdAt: now() }
+    const r = { id: id(), status: 'pending', reserved_at: b.reserved_at, guests: b.guests, comment: b.comment ?? null, table_id: place.table_id ?? null, table: place.table ?? null, table_label: place.table_label ?? null, staff_note: null, order_id: order?.id ?? null, source: 'site', created_by: null, seated_by: null, customer_id: s.customer.id, customer_name: name, customer_phone: s.customer.phone, createdAt: now() }
     reservations.unshift(r)
-    return { message: 'Reservation created', reservation: r }
+    return { message: 'Reservation created', reservation: forGuest(r) }
   }],
-  ['GET', '/reservations/my', (c) => { const s = customerOf(c.req); return reservations.filter((r) => r.customer_id === s.customer.id) }],
-  ['POST', '/reservations/my/:id/cancel', (c) => { const s = customerOf(c.req); const r = find(reservations.filter((x) => x.customer_id === s.customer.id), c.p.id, 'Bron topilmadi'); r.status = 'cancelled'; return { message: 'ok', reservation: r } }],
+  ['GET', '/reservations/my', (c) => { const s = customerOf(c.req); return reservations.filter((r) => r.customer_id === s.customer.id).map(forGuest) }],
+  ['POST', '/reservations/my/:id/cancel', (c) => { const s = customerOf(c.req); const r = find(reservations.filter((x) => x.customer_id === s.customer.id), c.p.id, 'Bron topilmadi'); r.status = 'cancelled'; return { message: 'ok', reservation: forGuest(r) } }],
   ['GET', '/reservations', (c) => { staffOf(c.req, ...OFFICE); return paged(reservations.filter((r) => inList(r.status, c.q.get('status')) && between(r.reserved_at, c.q)), c.q) }],
   // Оператор сам занимает стол: без времени — гость уже сел, со временем — бронь по телефону (сразу подтверждена).
   ['POST', '/reservations/staff', (c) => {
     hallsOn()
-    staffOf(c.req, ...OFFICE)
+    const me = staffOf(c.req, ...OFFICE)
     const b = dto(c.body, ['table_id', 'reserved_at', 'guests', 'full_name', 'phone', 'staff_note', 'force'])
     const found = Number.isInteger(b.table_id) ? tableOf(b.table_id) : null
     if (!found) fail(400, ['table_id: stol topilmadi'])
@@ -492,13 +586,13 @@ const routes = [
     if (b.guests !== undefined && (!Number.isInteger(b.guests) || b.guests < 1 || b.guests > 50)) fail(400, ['guests: 1–50'])
     const at = b.reserved_at ?? now()
     tableFree(found.table.id, at, b.force === true)
-    const r = { id: id(), status: b.reserved_at ? 'confirmed' : 'seated', reserved_at: at, guests: b.guests ?? found.table.seats, comment: null, table_id: null, table: null, table_label: null, staff_note: b.staff_note ?? null, order_id: null, customer_id: null, customer_name: b.full_name ?? 'Mehmon', customer_phone: b.phone ? phone(b.phone) : '', by_staff: true }
+    const r = { id: id(), status: b.reserved_at ? 'confirmed' : 'seated', reserved_at: at, guests: b.guests ?? found.table.seats, comment: null, table_id: null, table: null, table_label: null, staff_note: b.staff_note ?? null, order_id: null, source: 'staff', created_by: actor(me), seated_by: b.reserved_at ? null : actor(me), customer_id: null, customer_name: b.full_name ?? 'Mehmon', customer_phone: b.phone ? phone(b.phone) : '', by_staff: true }
     Object.assign(r, { table_id: found.table.id, table: { id: found.table.id, label: found.table.label, seats: found.table.seats, hall_id: found.hall.id, hall_name: found.hall.name }, table_label: `${found.hall.name} · ${found.table.label}` })
     reservations.unshift(r)
     return { message: 'Reservation created', reservation: r }
   }],
   ['PATCH', '/reservations/:id', (c) => {
-    staffOf(c.req, ...OFFICE)
+    const me = staffOf(c.req, ...OFFICE)
     const r = find(reservations, c.p.id, 'Bron topilmadi')
     const { table_id, force, ...rest } = dto(c.body, ['status', 'table_label', 'staff_note', 'force', ...(NO_HALLS ? [] : ['table_id'])])
     if (rest.status && !['pending', 'confirmed', 'seated', 'completed', 'cancelled', 'no_show'].includes(rest.status)) fail(400, ['status noto‘g‘ri'])
@@ -506,7 +600,60 @@ const routes = [
     // Гость пришёл: за его столом не должен сидеть кто-то другой.
     if (rest.status === 'seated' && r.table_id && sitsAt(r.table_id, r.id)) fail(409, 'Stolda mehmon o‘tiribdi. Avval stolni bo‘shating.', { error: 'TableSeated' })
     void force
+    if (rest.status === 'seated' && r.status !== 'seated') r.seated_by = actor(me)
     return Object.assign(r, rest)
+  }],
+
+  ['GET', '/ordering', () => orderingView(false)],
+  ['GET', '/staff/ordering', (c) => (staffOf(c.req, ...OFFICE), orderingView(true))],
+  ['PATCH', '/staff/ordering', (c) => patchOrdering(c.body, staffOf(c.req, ...OFFICE))],
+
+  // Отзывы о кафе и об официантах. Оставить отзыв может любой, читать и удалять — админ.
+  ['POST', '/comments', (c) => {
+    const b = dto(c.body, ['target_type', 'target_id', 'full_name', 'comment', 'rating'])
+    if (!['restaurant', 'employee'].includes(b.target_type)) fail(400, ['target_type: restaurant yoki employee'])
+    if (b.target_type === 'employee') find(employees, b.target_id, 'Xodim topilmadi')
+    if (!Number.isInteger(b.rating) || b.rating < 1 || b.rating > 5) fail(400, ['rating: 1–5'])
+    if (typeof b.comment !== 'string' || b.comment.length > 255) fail(400, ['comment: 255 belgigacha'])
+    if (b.full_name !== undefined && (typeof b.full_name !== 'string' || b.full_name.length > 100)) fail(400, ['full_name: 100 belgigacha'])
+    const minute = Date.now() - 60_000
+    if (comments.filter((x) => Date.parse(x.createdAt) > minute).length >= COMMENTS_PER_MINUTE) fail(429, 'Juda ko‘p so‘rov. Birozdan so‘ng urinib ko‘ring.')
+    const made = { id: id(), target_type: b.target_type, target_id: b.target_type === 'employee' ? b.target_id : null, full_name: b.full_name?.trim() || 'Anonymous', comment: b.comment.trim(), rating: b.rating, createdAt: now() }
+    comments.push(made)
+    return { message: 'Comment created', comment: made }
+  }],
+  ['GET', '/comments/comment', (c) => (staffOf(c.req, ...ADMINS), commentList(aboutCafe))],
+  ['GET', '/comments/comment-:span/:value', (c) => (staffOf(c.req, ...ADMINS), commentList(aboutCafe, c.p.span, c.p.value))],
+  ['GET', '/comments/employee/:id', (c) => (staffOf(c.req, ...ADMINS), commentList(aboutWaiter(find(employees, c.p.id, 'Xodim topilmadi').id)))],
+  ['GET', '/comments/employee-:span/:id/:value', (c) => (staffOf(c.req, ...ADMINS), commentList(aboutWaiter(find(employees, c.p.id, 'Xodim topilmadi').id), c.p.span, c.p.value))],
+  ['DELETE', '/comments/:id', (c) => {
+    staffOf(c.req, ...ADMINS)
+    comments.splice(comments.indexOf(find(comments, c.p.id, 'Izoh topilmadi')), 1)
+    return { message: 'Comment deleted' }
+  }],
+  // Список официантов открыт: его читает планшет, чтобы гость выбрал, кого оценить.
+  ['GET', '/employee', () => employees.map((e) => waiterView(e))],
+  ['GET', '/employee/:span/:value', (c) => {
+    staffOf(c.req, ...ADMINS)
+    return employees.filter((e) => comments.some((x) => aboutWaiter(e.id)(x) && inSpan(x.createdAt, c.p.span, c.p.value))).map((e) => waiterView(e, c.p.span, c.p.value))
+  }],
+  ['POST', '/employee', (c) => {
+    staffOf(c.req, ...ADMINS)
+    const made = { id: id(), ...employeeBody(c.body, true) }
+    employees.push(made)
+    return waiterView(made)
+  }],
+  ['PUT', '/employee/:id', (c) => {
+    staffOf(c.req, ...ADMINS)
+    return waiterView(Object.assign(find(employees, c.p.id, 'Xodim topilmadi'), employeeBody(c.body, false)))
+  }],
+  // Вместе с официантом пропадают и все его оценки.
+  ['DELETE', '/employee/:id', (c) => {
+    staffOf(c.req, ...ADMINS)
+    const gone = find(employees, c.p.id, 'Xodim topilmadi')
+    employees.splice(employees.indexOf(gone), 1)
+    for (let i = comments.length - 1; i >= 0; i--) if (aboutWaiter(gone.id)(comments[i])) comments.splice(i, 1)
+    return { message: 'Employee deleted' }
   }],
 
   ['GET', '/theme', () => (themeOn(), theme)],
@@ -695,7 +842,27 @@ setDispatch(past, { status: 'sent', attempts: 1, sent_at: ago(125), external_id:
 past.history.push({ id: id(), status: 'delivered', changed_by: 'Tez Yetkaz', note: null, createdAt: ago(90) })
 for (const [h, status, guests, who] of [[5, 'pending', 4, ali], [29, 'pending', 8, lola], [30, 'confirmed', 2, ali]]) {
   const at = new Date(Math.ceil((Date.now() + h * 3600000) / 1800000) * 1800000).toISOString()
-  reservations.push({ id: id(), status, reserved_at: at, guests, comment: guests > 5 ? 'День рождения, нужен торт' : null, table_label: status === 'confirmed' ? 'Стол 3' : null, staff_note: null, order_id: null, customer_id: who.id, customer_name: who.full_name, customer_phone: who.phone, createdAt: now() })
+  reservations.push({ id: id(), status, reserved_at: at, guests, comment: guests > 5 ? 'День рождения, нужен торт' : null, table_label: status === 'confirmed' ? 'Стол 3' : null, staff_note: null, order_id: null, source: 'site', created_by: null, seated_by: null, customer_id: who.id, customer_name: who.full_name, customer_phone: who.phone, createdAt: now() })
+}
+
+// Отзывы стенда: о кафе и о трёх официантах, за сегодня, за месяц и за прошлые месяцы.
+{
+  const waiter = (full_name, phone_number, birthday = null) => { const e = { id: id(), full_name, phone_number, role: 'ofitsiant', birthday }; employees.push(e); return e }
+  const daler = waiter('Daler', '+998901112233', '2000-01-31')
+  const farangiz = waiter('Фарангиз', '+998902223344')
+  waiter('Yangi xodim', '+998903334455')
+  const say = (hoursAgo, rating, comment = '', full_name = 'Anonymous', who = null) =>
+    comments.push({ id: id(), target_type: who ? 'employee' : 'restaurant', target_id: who?.id ?? null, full_name, comment, rating, createdAt: new Date(Date.now() - hoursAgo * 3600_000).toISOString() })
+  say(24 * 70, 4, 'Вкусно, но долго ждали кофе', 'Тимур')
+  say(24 * 40, 5, 'Juda mazali', 'Ali')
+  say(24 * 9, 2, 'Роллы привезли холодными', 'Камила')
+  say(24 * 3, 5, '', '')
+  say(30, 5, 'Лучшие вафли в городе! <b>Спасибо</b>', 'Лола')
+  say(2, 3, 'Музыка громкая', 'Anonymous')
+  say(24 * 45, 5, 'Очень внимательный', 'Сардор', daler)
+  say(24 * 5, 4, '', 'Anonymous', daler)
+  say(5, 5, 'Rahmat, Daler!', 'Aziza', daler)
+  say(24 * 2, 5, 'Быстро и вежливо', 'Мадина', farangiz)
 }
 
 // Залы для стенда: основной, терраса и кухня (кухню гости не видят).
@@ -734,13 +901,15 @@ for (const [h, status, guests, who] of [[5, 'pending', 4, ali], [29, 'pending', 
   const tableId = (label) => halls[0].items.find((x) => x.label === label).id
   if (sitting) seat(sitting, tableId('3'), false)
   // Для плана зала в панели: за столом 1 уже сидят, стол 2 забронирован через час, стол 5 — на вечер.
-  const put = (label, status, minutes, guests, who) => {
+  const put = (label, status, minutes, guests, who, by = null, sat = null) => {
     const at = status === 'seated' ? new Date(Date.now() + minutes * 60000).toISOString() : new Date(Math.ceil((Date.now() + minutes * 60000) / 1800000) * 1800000).toISOString()
-    const r = { id: id(), status, reserved_at: at, guests, comment: null, table_id: null, table: null, table_label: null, staff_note: null, order_id: null, customer_id: who?.id ?? null, customer_name: who?.full_name ?? 'Mehmon', customer_phone: who?.phone ?? '', by_staff: !who }
+    const r = { id: id(), status, reserved_at: at, guests, comment: null, table_id: null, table: null, table_label: null, staff_note: null, order_id: null, customer_id: who?.id ?? null, customer_name: who?.full_name ?? 'Mehmon', customer_phone: who?.phone ?? '', by_staff: !who, source: who ? 'site' : 'staff', created_by: by && actor(by), seated_by: sat && actor(sat) }
     reservations.push(r)
     seat(r, tableId(label), false)
   }
-  put('1', 'seated', -40, 2, null)
+  // Стол 1: бронь добавил оператор, посадил админ. Стол 6: старая запись сотрудника, без имени.
+  put('1', 'seated', -40, 2, null, staff[2], staff[1])
+  put('6', 'confirmed', 200, 4, null)
   put('2', 'confirmed', 60, 4, ali)
   if (new Date(Date.now() + 5 * 3600000).toISOString().slice(0, 10) === new Date().toISOString().slice(0, 10)) put('5', 'confirmed', 300, 6, lola)
 }
@@ -776,9 +945,9 @@ function announce(before) {
   }
   for (const x of reservations) {
     const old = before.reservations.get(x.id)
-    const { id, status, reserved_at, guests, customer_name, table_id } = x
+    const { id, status, reserved_at, guests, customer_name, table_id, source = 'site' } = x
     // Стол, занятый самим оператором, приходит как обновление: звонить не о чем.
-    if (!old || old.status !== status) office.emit(old || x.by_staff ? 'reservation:updated' : 'reservation:new', { id, status, reserved_at, guests, customer_name, table_id })
+    if (!old || old.status !== status) office.emit(old || x.by_staff ? 'reservation:updated' : 'reservation:new', { id, status, reserved_at, guests, customer_name, table_id, source })
   }
 }
 /** Вышел, сменили пароль или заблокировали — токен больше не действует, соединение закрываем. */

@@ -14,6 +14,7 @@ import { site } from '@/lib/site'
 import { useI18n } from './app'
 import { useCart } from './cart'
 import { loadLiveMenu } from './live'
+import { OrderReview } from './Review'
 import { authed, login } from './session'
 import { EASE, Icon, type IconName } from './ui'
 
@@ -258,6 +259,8 @@ export function OrderTrack({ token }: { token: string }) {
         )}
         {problem === 'offline' && <p className="track__offline">{t.track.offline}</p>}
       </header>
+
+      {order.status === 'delivered' && <OrderReview orderId={order.id} />}
 
       <div className="track__grid">
         <section className="step">

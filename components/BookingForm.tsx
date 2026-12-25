@@ -12,6 +12,7 @@ import { useCart } from './cart'
 import { cafeNow, Done, Field, Honeypot, SlotPicker, useDateLabel, type Slot } from './fields'
 import { HallPicker, type PickedTable } from './HallPicker'
 import { useLiveMenu } from './live'
+import { closedErrorText, closedText, isClosedError, useOrdering } from './ordering'
 import { authed, login, useAccount, useCountdown } from './session'
 import { Icon } from './ui'
 import { CallInstead, useBotEnabled } from './Verify'
@@ -42,6 +43,9 @@ export function BookingForm() {
   // То, что закончилось, к приходу не приготовят: в предзаказ берём только доступное.
   const food = cart.items.filter((x) => live?.get(x.id)?.available !== false)
   const withFood = preorder && food.length > 0
+  // Бронь можно остановить отдельно от заказов; блюда к брони зависят от неё же, а не от «в зале».
+  const ordering = useOrdering()
+  const closed = !ordering.booking.is_open
   const foodCount = food.reduce((n, x) => n + x.qty, 0)
   const post = async () => {
     if (busy.current) return
@@ -67,6 +71,9 @@ export function BookingForm() {
       if (err instanceof ApiError && err.status === 401) {
         // Сессия закрыта: гость входит заново, и бронь уходит сама.
         again = Boolean(await login(true))
+      } else if (isClosedError(err)) {
+        // Бронь остановили, пока гость заполнял форму.
+        setFailure(await closedErrorText(err as ApiError, 'booking', lang, t.paused))
       } else {
         if (err instanceof ApiError && err.retryAfter) startWait(err.retryAfter)
         // Стол успели занять: снимаем выбор, план покажет его занятым.
@@ -160,6 +167,13 @@ export function BookingForm() {
 
         <Honeypot value={trap} onChange={setTrap} />
 
+        {closed && (
+          <div className="paused paused--all" role="status" data-paused="booking">
+            <b>{t.paused.booking}</b>
+            <p>{closedText(ordering.booking, lang, t.paused)}</p>
+          </div>
+        )}
+
         <AnimatePresence>
           {failure && (
             <motion.p className="form-error" role="alert" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}>
@@ -171,9 +185,9 @@ export function BookingForm() {
         {bot === false && !session ? (
           <CallInstead />
         ) : (
-          <button type="submit" className="btn btn--primary btn--wide btn--big" disabled={sending || wait > 0}>
-            {wait > 0 ? t.verify.wait(wait) : sending ? t.booking.sending : t.booking.submit}
-            {!sending && wait === 0 && slot.date && slot.time && today && <small>{t.booking.summary(dateLabel(slot.date, today), slot.time, slot.guests)}</small>}
+          <button type="submit" className="btn btn--primary btn--wide btn--big" disabled={sending || wait > 0 || closed}>
+            {closed ? t.paused.booking : wait > 0 ? t.verify.wait(wait) : sending ? t.booking.sending : t.booking.submit}
+            {!closed && !sending && wait === 0 && slot.date && slot.time && today && <small>{t.booking.summary(dateLabel(slot.date, today), slot.time, slot.guests)}</small>}
           </button>
         )}
       </form>

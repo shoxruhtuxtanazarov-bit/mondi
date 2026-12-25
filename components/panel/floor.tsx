@@ -10,7 +10,7 @@ import { HallCanvas } from '../hall/HallCanvas'
 import { bookingGuest, cafeDay, guestPhone, prettyPhone, telHref, useLoad, usePanel, type StaffReservation } from './core'
 import { pollEvery } from './live'
 import type { PanelText } from './text'
-import { Await, BookingMark, Card, Empty, Failure, Labeled, Mark, Modal, PhoneField, Pick, Seg, Tap } from './ui'
+import { Await, BookedBy, BookingMark, Card, Empty, Failure, Labeled, Mark, Modal, PhoneField, Pick, Seg, Tap } from './ui'
 
 /** Что сейчас со столом: кто сидит, какая бронь скоро и что ещё записано на сегодня. */
 type TableState = { seated?: StaffReservation; soon?: StaffReservation; today: StaffReservation[] }
@@ -236,6 +236,7 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
               <HStack gap="1.5"><Users size={17} /> {t.people(sits.guests)}</HStack>
               {guestPhone(sits) && <Link href={telHref(guestPhone(sits))} color="brand.700"><Phone size={14} /> {prettyPhone(guestPhone(sits))}</Link>}
             </Flex>
+            <BookedBy r={sits} />
             {sits.staff_note && <HStack align="start" gap="2" color="gray.700"><Box mt="0.5" flex="none"><StickyNote size={15} /></Box> {sits.staff_note}</HStack>}
             <Text color="gray.600" fontSize="sm">{t.floor.freeHint}</Text>
           </Stack>
@@ -265,6 +266,7 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
                 <Box flex="1" minW="120px">
                   <Text fontWeight="600" lineHeight="1.25">{who(r)} · {t.people(r.guests)}</Text>
                   {guestPhone(r) && <Link href={telHref(guestPhone(r))} color="brand.700" fontSize="sm">{prettyPhone(guestPhone(r))}</Link>}
+                  <BookedBy r={r} mt="1" />
                 </Box>
                 {r.status === 'confirmed' && !sits ? (
                   <Button type="button" size="sm" colorPalette="green" data-arrived loading={busy === `seated${r.id}`} onClick={() => void setStatus(r, 'seated', t.floor.seatedDone(label))}><UserCheck /> {t.bookingAct.seated}</Button>

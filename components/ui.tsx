@@ -219,13 +219,13 @@ export function Segmented<K extends string>({
 }: {
   name: string
   value: K
-  options: ReadonlyArray<{ key: K; label: string; icon?: IconName }>
+  options: ReadonlyArray<{ key: K; label: string; icon?: IconName; disabled?: boolean }>
   onChange: (key: K) => void
 }) {
   return (
     <div className="segmented" role="radiogroup">
       {options.map((o) => (
-        <button key={o.key} type="button" role="radio" aria-checked={value === o.key} className={value === o.key ? 'is-active' : ''} onClick={() => onChange(o.key)}>
+        <button key={o.key} type="button" role="radio" aria-checked={value === o.key} disabled={o.disabled} className={value === o.key ? 'is-active' : ''} onClick={() => onChange(o.key)}>
           {value === o.key && <motion.span layoutId={`seg-${name}`} className="segmented__pill" transition={{ type: 'spring', stiffness: 420, damping: 34 }} />}
           <span>
             {o.icon && <Icon name={o.icon} size={18} />}

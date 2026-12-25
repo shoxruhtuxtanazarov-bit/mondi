@@ -3,6 +3,7 @@ import { getDict, type Locale } from '@/lib/i18n'
 import { GROUP_ICONS } from '@/lib/icons'
 import { GROUPS, type Category } from '@/lib/menu'
 import { site } from '@/lib/site'
+import { ReviewLink } from './Review'
 import { FxToggle } from './season'
 import { Icon } from './ui'
 
@@ -24,6 +25,7 @@ export function Footer({ lang, menu }: { lang: Locale; menu: Category[] }) {
           <Link className="footer__orders" href={`/${lang}/profile`}>
             <Icon name="user" size={18} /> {t.mine.title}
           </Link>
+          <ReviewLink />
           <div className="footer__social">
             <a href={site.instagram} target="_blank" rel="noopener" aria-label="Instagram">
               <Icon name="instagram" />

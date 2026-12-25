@@ -6,13 +6,13 @@ import {
   SegmentGroup, Skeleton, Spinner, Stack, Text, Toast, Toaster, type BadgeProps, type BoxProps,
 } from '@chakra-ui/react'
 import {
-  Armchair, Ban, Banknote, Bike, CalendarDays, ChefHat, ChevronLeft, ChevronRight, CircleAlert, CircleCheckBig, Clock, CreditCard, Eye, EyeOff, Hourglass, Inbox, PackageCheck, PhoneCall, Search, ShoppingBag, Truck, UserCheck,
+  Armchair, Ban, Banknote, Bike, CalendarDays, ChefHat, ChevronLeft, ChevronRight, CircleAlert, CircleCheckBig, Clock, CreditCard, Eye, EyeOff, Globe, Headset, Hourglass, Inbox, PackageCheck, PhoneCall, Search, ShoppingBag, Star, Truck, UserCheck,
   UserX, X, type LucideIcon,
 } from 'lucide-react'
 import { LINK_NAME, readComment } from '@/lib/pay'
 import { formatMoment, isFinal, isOnline, ORDER_STATUS, ORDER_TYPE, PAYMENT, PAYMENT_STATUS, RESERVATION_STATUS, type OrderStatus, type OrderType, type ReservationStatus } from '@/lib/api'
 import { formatPhone, formatPrice, phoneDigits } from '@/lib/format'
-import { cafeDay, usePanel, type Role, type StaffOrder } from './core'
+import { cafeDay, usePanel, type Role, type StaffOrder, type StaffReservation } from './core'
 import type { PanelText } from './text'
 
 /* ---------- сообщения ---------- */
@@ -421,6 +421,37 @@ export function TypeMark({ type }: { type: OrderType }) {
   const { lang } = usePanel()
   return <Mark icon={TYPE_ICON[type]}>{ORDER_TYPE[lang][type]}</Mark>
 }
+/** Откуда бронь и кто ею занимался: «С сайта», «Оператор: Нодира», а если гостя посадил другой человек — ещё и он. */
+export function BookedBy({ r, mt }: { r: StaffReservation; mt?: BoxProps['mt'] }) {
+  const { t } = usePanel()
+  if (r.source !== 'site' && r.source !== 'staff') return null
+  const by = r.created_by?.name ? r.created_by : null
+  const sat = r.seated_by?.name && r.seated_by.id !== by?.id ? r.seated_by : null
+  return (
+    <Flex data-source={r.source} wrap="wrap" align="center" gap="2" rowGap="1" mt={mt}>
+      {r.source === 'site' ? (
+        <Mark icon={Globe} tone="blue">{t.bookedBy.site}</Mark>
+      ) : (
+        <Mark icon={Headset} tone="yellow" data-created-by={by?.id}>{by ? `${t.roles[by.role] ?? t.bookedBy.worker}: ${by.name}` : t.bookedBy.staff}</Mark>
+      )}
+      {sat && <Text data-seated-by={sat.id} fontSize="sm" fontWeight="500" color="gray.600">{t.bookedBy.seatedBy(sat.name, (t.roles[sat.role] ?? t.bookedBy.worker).toLowerCase())}</Text>}
+    </Flex>
+  )
+}
+
+/** Оценка звёздами: закрашено столько, сколько поставил гость. */
+export function Stars({ value, size = 16 }: { value: number; size?: number }) {
+  const { t } = usePanel()
+  const n = Math.min(5, Math.max(0, Math.round(Number(value) || 0)))
+  return (
+    <HStack gap="0.5" role="img" aria-label={t.reviews.of(n)} flex="none">
+      {[1, 2, 3, 4, 5].map((i) => (
+        <Box key={i} color={i <= n ? 'warm.500' : 'gray.300'} lineHeight="0"><Star size={size} fill={i <= n ? 'currentColor' : 'none'} /></Box>
+      ))}
+    </HStack>
+  )
+}
+
 export function BookingMark({ status }: { status: ReservationStatus }) {
   const { lang } = usePanel()
   return <Mark {...(BOOKING_LOOK[status] ?? BOOKING_LOOK.pending)}>{RESERVATION_STATUS[lang][status] ?? status}</Mark>

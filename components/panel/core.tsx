@@ -38,7 +38,13 @@ export type Dispatch = {
   courier_name?: string | null
   courier_phone?: string | null
 }
-export type StaffReservation = Reservation & { customer_name?: string; customer_phone?: string; full_name?: string; customer?: { full_name?: string; phone?: string } | null; staff_note?: string | null }
+/** Сотрудник, который добавил бронь или посадил гостя. Сервер определяет его по входу сам. */
+export type Actor = { id: number; name: string; role: Role }
+export type StaffReservation = Reservation & {
+  customer_name?: string; customer_phone?: string; full_name?: string; customer?: { full_name?: string; phone?: string } | null; staff_note?: string | null
+  /** Откуда бронь: гость с сайта или сотрудник вручную. У записей сотрудника до 25.12.2026 created_by пуст. */
+  source?: 'site' | 'staff' | null; created_by?: Actor | null; seated_by?: Actor | null
+}
 
 export const guestName = (x: StaffOrder | StaffReservation) => x.customer_name ?? x.customer?.full_name ?? ('full_name' in x ? x.full_name : '') ?? ''
 /** Имя гостя в брони. Стол, занятый оператором без имени, сервер подписывает «Mehmon» — показываем своё слово на языке панели. */

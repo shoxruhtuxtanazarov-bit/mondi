@@ -7,6 +7,7 @@ import { formatPrice, num } from '@/lib/format'
 import { plural } from '@/lib/i18n'
 import { lockScroll, useI18n } from './app'
 import { loadLiveMenu } from './live'
+import { useOrdering } from './ordering'
 import { Icon } from './ui'
 
 // Корзина хранится в браузере и переживает перезагрузку страницы.
@@ -310,6 +311,27 @@ export function CartLines({ compact = false }: { compact?: boolean }) {
   )
 }
 
+/** Кнопка «Оформить». Живёт только в открытой корзине, поэтому о приёме заказов сайт спрашивает лишь тогда, когда это нужно. */
+function Checkout({ onGo }: { onGo: () => void }) {
+  const { t, lang } = useI18n()
+  const ordering = useOrdering()
+  // Доставка, самовывоз и зал остановлены разом — оформлять нечего. Бронь столов сюда не относится.
+  if (!ordering.delivery.is_open && !ordering.pickup.is_open && !ordering.dine_in.is_open) {
+    return (
+      <div className="paused paused--all" role="status" data-paused="all">
+        <b>{t.paused.all}</b>
+        <p>{t.paused.allText}</p>
+      </div>
+    )
+  }
+  return (
+    <Link href={`/${lang}/order`} className="btn btn--primary btn--wide" onClick={onGo}>
+      {t.cart.checkout}
+      <Icon name="arrow" size={18} />
+    </Link>
+  )
+}
+
 function CartDrawer({ cart }: { cart: CartValue }) {
   const { t, lang } = useI18n()
   const { items, count, total, isOpen, close, clear } = cart
@@ -375,10 +397,7 @@ function CartDrawer({ cart }: { cart: CartValue }) {
                       {formatPrice(total)} <small>{t.currency}</small>
                     </strong>
                   </div>
-                  <Link href={`/${lang}/order`} className="btn btn--primary btn--wide" onClick={close}>
-                    {t.cart.checkout}
-                    <Icon name="arrow" size={18} />
-                  </Link>
+                  <Checkout onGo={close} />
                   <Link href={`/${lang}/menu`} className="btn btn--quiet btn--wide" onClick={close}>
                     {t.cart.more}
                   </Link>

@@ -16,9 +16,11 @@ export type LiveEvents = {
   'order:updated': { id: number; reason?: string }
   'reservation:new': { id: number; guests?: number; customer_name?: string }
   'reservation:updated': { id: number }
+  /** Приём заказов остановили или открыли: в событии ничего нет, состояние берём через REST. */
+  'ordering:updated': Record<string, never>
 }
 type Name = keyof LiveEvents
-const NAMES: Name[] = ['ready', 'order:new', 'order:updated', 'reservation:new', 'reservation:updated']
+const NAMES: Name[] = ['ready', 'order:new', 'order:updated', 'reservation:new', 'reservation:updated', 'ordering:updated']
 export type Live = { connected: boolean; on: <K extends Name>(name: K, fn: (data: LiveEvents[K]) => void) => () => void }
 
 /** Одно соединение на всю панель. Библиотеку грузим после входа: на странице входа она не нужна. */

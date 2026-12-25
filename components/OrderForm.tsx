@@ -16,6 +16,7 @@ import { useOpenNow } from './Header'
 import { useLiveMenu } from './live'
 import { PastOrders } from './orders'
 import { addAddress, authed, login, MAX_ADDRESSES, recentOrders, rememberOrder, useAccount, useCountdown, type Session } from './session'
+import { closedErrorText, closedText, isClosedError, useOrdering } from './ordering'
 import { Icon, Segmented, type IconName } from './ui'
 import { CallInstead, useBotEnabled } from './Verify'
 
@@ -61,7 +62,12 @@ export function OrderForm() {
   const [wait, startWait] = useCountdown()
   const busy = useRef(false)
 
-  const { type, address, point, slot, payment, comment } = form
+  const { type: wanted, address, point, slot, payment, comment } = form
+  // Кафе может остановить часть услуг: выбранная закрыта — переходим на первую открытую.
+  const ordering = useOrdering()
+  const openTypes = TYPES.map((x) => x.key).filter((key) => ordering[key].is_open)
+  const type = ordering[wanted].is_open ? wanted : (openTypes[0] ?? wanted)
+  const shut = openTypes.length === 0
   const addresses = session?.addresses ?? []
   // Пока гость не выбрал сам, предлагаем первый сохранённый адрес.
   const place = form.place === 'new' ? undefined : (addresses.find((a) => a.id === form.place) ?? addresses[0])
@@ -215,6 +221,9 @@ export function OrderForm() {
         const same = mine.find((o) => !known.has(o.track_token) && Date.now() - new Date(o.createdAt).getTime() < 5 * 60_000 && o.items_total === cart.total)
         if (same) finish(same, readComment(same.comment).method ?? undefined)
         else setFailure(errorText(e, lang))
+      } else if (isClosedError(e)) {
+        // Услугу остановили, пока гость заполнял форму: корзина остаётся, форма покажет, что открыто.
+        setFailure(await closedErrorText(e, type, lang, t.paused))
       } else {
         if (e.retryAfter) startWait(e.retryAfter)
         setFailure(errorText(e, lang))
@@ -279,7 +288,19 @@ export function OrderForm() {
               <span>1</span>
               {t.order.step1}
             </h2>
-            <Segmented name="method" value={type} onChange={(key) => (set({ type: key }), setErrors({}))} options={TYPES.map(({ key, icon }) => ({ key, label: ORDER_TYPE[lang][key], icon }))} />
+            <Segmented name="method" value={type} onChange={(key) => (set({ type: key }), setErrors({}))} options={TYPES.map(({ key, icon }) => ({ key, label: ORDER_TYPE[lang][key], icon, disabled: !ordering[key].is_open }))} />
+            {shut ? (
+              <div className="paused paused--all" role="status" data-paused="all">
+                <b>{t.paused.all}</b>
+                <p>{t.paused.allText}</p>
+              </div>
+            ) : (
+              TYPES.filter(({ key }) => !ordering[key].is_open).map(({ key }) => (
+                <p key={key} className="paused" data-paused={key}>
+                  <b>{ORDER_TYPE[lang][key]}:</b> {closedText(ordering[key], lang, t.paused)}
+                </p>
+              ))
+            )}
             <p className="step__hint">
               {t.order.methodHints[type]}
               {type === 'dine_in' && (
@@ -480,9 +501,9 @@ export function OrderForm() {
             {bot === false && !session ? (
               <CallInstead />
             ) : (
-              <button type="submit" className="btn btn--primary btn--wide btn--big" disabled={sending || wait > 0 || gone.length > 0}>
-                {wait > 0 ? t.verify.wait(wait) : sending ? t.order.sending : session && isOnline(pay) ? t.order.payOnline : t.order.submit}
-                {!sending && wait === 0 && <small>{session ? `${ORDER_TYPE[lang][type]} · ${rough ? '≈ ' : ''}${formatPrice(total)} ${t.currency}` : t.order.nextVerify}</small>}
+              <button type="submit" className="btn btn--primary btn--wide btn--big" disabled={sending || wait > 0 || gone.length > 0 || shut}>
+                {shut ? t.paused.all : wait > 0 ? t.verify.wait(wait) : sending ? t.order.sending : session && isOnline(pay) ? t.order.payOnline : t.order.submit}
+                {!shut && !sending && wait === 0 && <small>{session ? `${ORDER_TYPE[lang][type]} · ${rough ? '≈ ' : ''}${formatPrice(total)} ${t.currency}` : t.order.nextVerify}</small>}
               </button>
             )}
           </div>
