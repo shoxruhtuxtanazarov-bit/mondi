@@ -2,21 +2,49 @@
 
 import { useEffect, useState } from 'react'
 import { Box, Button, Center, Flex, Grid, Heading, HStack, Input, Link, Stack, Text, Textarea } from '@chakra-ui/react'
-import { Armchair, Ban, CalendarCheck, CalendarX, Check, Hourglass, Layers, ListChecks, MessageSquare, Pencil, Phone, ReceiptText, StickyNote, UserCheck, Users, UserX } from 'lucide-react'
+import { Armchair, Ban, CalendarCheck, CalendarX, Check, DoorOpen, Hourglass, Layers, LayoutGrid, List, ListChecks, MessageSquare, Pencil, Phone, ReceiptText, StickyNote, UserCheck, Users, UserX } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { errorText, formatMoment, pages, query, rows, type ReservationStatus } from '@/lib/api'
+import { ApiError, errorText, formatMoment, pages, query, rows, type ReservationStatus } from '@/lib/api'
 import { normalize } from '@/lib/format'
 import { isTable, toHall, type Hall } from '@/lib/plan'
 import { HallCanvas } from '../hall/HallCanvas'
-import { cafeDay, guestName, guestPhone, prettyPhone, searchTerm, telHref, useLoad, usePanel, type StaffReservation } from './core'
+import { bookingGuest, cafeDay, guestName, guestPhone, prettyPhone, searchTerm, telHref, useLoad, usePanel, WORK_STATUSES, type StaffReservation } from './core'
+import { Floor } from './floor'
 import { pollEvery } from './live'
 import { Await, BookingMark, Card, Chips, Confirm, Empty, Labeled, Modal, Pager, Period, SearchField, Seg } from './ui'
 
 type Change = { status?: ReservationStatus; table_label?: string; table_id?: number | null; staff_note?: string }
-type Filter = 'work' | 'pending' | 'confirmed' | 'past' | 'all'
-const STATUS: Record<Filter, string> = { work: 'pending,confirmed', pending: 'pending', confirmed: 'confirmed', past: 'completed,no_show,cancelled', all: '' }
+type Filter = 'work' | 'pending' | 'confirmed' | 'seated' | 'past' | 'all'
+const STATUS: Record<Filter, string> = { work: WORK_STATUSES, pending: 'pending', confirmed: 'confirmed', seated: 'seated', past: 'completed,no_show,cancelled', all: '' }
+const VIEW_KEY = 'mondi-panel-bookings-view'
 
+/** Брони списком или на плане зала: на плане видно, какие столы свободны, и стол занимают одним нажатием. */
 export function Bookings() {
+  const { t } = usePanel()
+  const [view, setView] = useState<'list' | 'floor'>(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === 'floor' ? 'floor' : 'list'
+    } catch {
+      return 'list'
+    }
+  })
+  const pick = (v: 'list' | 'floor') => {
+    setView(v)
+    try {
+      localStorage.setItem(VIEW_KEY, v)
+    } catch {
+      /* приватный режим */
+    }
+  }
+  return (
+    <Stack gap="4">
+      <Seg label={t.sections.bookings} value={view} onChange={pick} items={[{ value: 'list', label: t.views.list, icon: List }, { value: 'floor', label: t.views.floor, icon: LayoutGrid }]} />
+      {view === 'floor' ? <Floor /> : <BookingList />}
+    </Stack>
+  )
+}
+
+function BookingList() {
   const { t, lang, call, say, refresh, version, openOrder, live } = usePanel()
   const [filter, setFilter] = useState<Filter>('work')
   const [range, setRange] = useState(() => ({ from: cafeDay(), to: '' }))
@@ -45,7 +73,8 @@ export function Bookings() {
       say(t.saved)
       return true
     } catch (err) {
-      say(errorText(err, lang), true)
+      const code = err instanceof ApiError && err.status === 409 ? err.code : ''
+      say(code === 'TableSeated' ? t.floor.errSeated : code === 'TableBooked' ? t.floor.errBooked : errorText(err, lang), true)
       return false
     } finally {
       refresh()
@@ -60,7 +89,7 @@ export function Bookings() {
           label={t.status}
           value={filter}
           onChange={(v) => (setFilter(v), setPage(1))}
-          items={([['work', ListChecks], ['pending', Hourglass], ['confirmed', CalendarCheck], ['past', CalendarX], ['all', Layers]] as const).map(([value, icon]) => ({ value, icon, label: t.bookingFilters[value] }))}
+          items={([['work', ListChecks], ['pending', Hourglass], ['confirmed', CalendarCheck], ['seated', Armchair], ['past', CalendarX], ['all', Layers]] as const).map(([value, icon]) => ({ value, icon, label: t.bookingFilters[value] }))}
         />
       </Flex>
       <Period
@@ -99,13 +128,13 @@ function Booking({ booking: r, onSeat, onStatus, onCancel, onOrder }: { booking:
     await onStatus(s)
     setBusy(false)
   }
-  const live = r.status === 'pending' || r.status === 'confirmed'
+  const live = r.status === 'pending' || r.status === 'confirmed' || r.status === 'seated'
   return (
     <Card display="grid" gap="3" opacity={live ? 1 : 0.85}>
       <HStack gap="3" align="start">
         <Center flexDirection="column" px="3" py="2" rounded="l2" bg="brand.50" color="brand.800" flex="none"><Text fontSize="xl" fontWeight="700" lineHeight="1.1" fontVariantNumeric="tabular-nums">{formatMoment(r.reserved_at, lang, false)}</Text></Center>
         <Box flex="1" minW="0">
-          <Text fontWeight="700" fontSize="lg" lineHeight="1.25">{guestName(r) || t.noName}</Text>
+          <Text fontWeight="700" fontSize="lg" lineHeight="1.25">{bookingGuest(r, t.floor.guest)}</Text>
           {guestPhone(r) && <Link href={telHref(guestPhone(r))} color="brand.700" fontWeight="600"><Phone size={14} /> {prettyPhone(guestPhone(r))}</Link>}
         </Box>
       </HStack>
@@ -121,14 +150,17 @@ function Booking({ booking: r, onSeat, onStatus, onCancel, onOrder }: { booking:
         <Flex wrap="wrap" gap="2">
           {r.status === 'pending' ? (
             <Button flex="1" onClick={() => onSeat(true)}><Check /> {t.bookingAct.confirmed}</Button>
+          ) : r.status === 'seated' ? (
+            // Гость сидит: остаётся только освободить стол, когда он уйдёт.
+            <Button flex="1" colorPalette="green" data-free loading={busy} onClick={() => set('completed')}><DoorOpen /> {t.bookingAct.completed}</Button>
           ) : (
             <>
-              <Button flex="1 0 auto" colorPalette="green" loading={busy} onClick={() => set('completed')}><UserCheck /> {t.bookingAct.completed}</Button>
+              <Button flex="1 0 auto" colorPalette="green" data-arrived loading={busy} onClick={() => set('seated')}><UserCheck /> {t.bookingAct.seated}</Button>
               <Button flex="1 0 auto" variant="surface" colorPalette="gray" disabled={busy} onClick={() => set('no_show')}><UserX /> {t.bookingAct.no_show}</Button>
             </>
           )}
           <Button variant="surface" px="3" aria-label={t.editBooking} title={t.editBooking} onClick={() => onSeat(false)}><Pencil /></Button>
-          <Button variant="surface" colorPalette="red" px="3" aria-label={t.bookingAct.cancelled} title={t.bookingAct.cancelled} onClick={onCancel}><Ban /></Button>
+          {r.status !== 'seated' && <Button variant="surface" colorPalette="red" px="3" aria-label={t.bookingAct.cancelled} title={t.bookingAct.cancelled} onClick={onCancel}><Ban /></Button>}
         </Flex>
       )}
     </Card>
@@ -176,7 +208,7 @@ function SeatDialog({ booking: r, confirm, onClose, onSave }: { booking: StaffRe
     <Modal
       icon={Armchair}
       title={confirm ? t.seat : t.editBooking}
-      hint={`${guestName(r) || t.noName} · ${formatMoment(r.reserved_at, lang)} · ${t.people(r.guests)}`}
+      hint={`${bookingGuest(r, t.floor.guest)} · ${formatMoment(r.reserved_at, lang)} · ${t.people(r.guests)}`}
       onClose={onClose}
       onSubmit={async (close) => {
         setBusy(true)

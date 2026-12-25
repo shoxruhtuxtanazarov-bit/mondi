@@ -397,7 +397,8 @@ export const TYPE_ICON: Record<OrderType, LucideIcon> = { delivery: Bike, pickup
 const BOOKING_LOOK: Record<ReservationStatus, { icon: LucideIcon; tone: string }> = {
   pending: { icon: Hourglass, tone: 'warm' },
   confirmed: { icon: CircleCheckBig, tone: 'brand' },
-  completed: { icon: UserCheck, tone: 'green' },
+  seated: { icon: Armchair, tone: 'green' },
+  completed: { icon: UserCheck, tone: 'gray' },
   cancelled: { icon: Ban, tone: 'red' },
   no_show: { icon: UserX, tone: 'gray' },
 }
@@ -422,7 +423,7 @@ export function TypeMark({ type }: { type: OrderType }) {
 }
 export function BookingMark({ status }: { status: ReservationStatus }) {
   const { lang } = usePanel()
-  return <Mark {...(BOOKING_LOOK[status] ?? BOOKING_LOOK.pending)}>{RESERVATION_STATUS[lang][status]}</Mark>
+  return <Mark {...(BOOKING_LOOK[status] ?? BOOKING_LOOK.pending)}>{RESERVATION_STATUS[lang][status] ?? status}</Mark>
 }
 
 /** Гость платит по ссылке кафе (lib/pay.ts): сервер считает заказ наличным, оплату проверяет оператор. */

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
-import { api, ApiError, errorText, formatMoment, isFinal, ORDER_STATUS, RESERVATION_STATUS, rows, type Address, type Device, type Order, type Reservation } from '@/lib/api'
+import { api, ApiError, errorText, formatMoment, isFinal, MY_RESERVATION_STATUS, ORDER_STATUS, rows, type Address, type Device, type Order, type Reservation } from '@/lib/api'
 import { formatPrice, fullPhone } from '@/lib/format'
 import { canLinkPay, markPayStarted } from '@/lib/pay'
 import { useI18n } from './app'
@@ -242,7 +242,7 @@ function Bookings() {
           <li className="step" key={r.id}>
             <header>
               <b>{formatMoment(r.reserved_at, lang)}</b>
-              <span className={`tag tag--${r.status}`}>{RESERVATION_STATUS[lang][r.status]}</span>
+              <span className={`tag tag--${r.status}`}>{MY_RESERVATION_STATUS[lang][r.status] ?? r.status}</span>
             </header>
             <p>
               {t.booking.guests}: {r.guests}

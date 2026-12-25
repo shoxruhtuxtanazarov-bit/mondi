@@ -764,7 +764,7 @@ html:has(dialog[open]) { overflow: hidden; }
 .mine__empty { display: grid; justify-items: start; gap: 16px; color: var(--ink-soft); }
 .tag { padding: 4px 12px; border-radius: 999px; font-size: 0.86rem; font-weight: 600; background: var(--tint); color: var(--teal-deep); white-space: nowrap; }
 .tag--pending { background: #ffe9d3; color: #7a3d06; }
-.tag--delivered, .tag--completed, .tag--confirmed { background: #dcf3e2; color: #17592c; }
+.tag--delivered, .tag--completed, .tag--confirmed, .tag--seated { background: #dcf3e2; color: #17592c; }
 .tag--cancelled, .tag--no_show { background: #f6dfd9; color: #8d2912; }
 .footer__orders { font-weight: 600; color: #fff; text-decoration: underline; text-underline-offset: 4px; }
 

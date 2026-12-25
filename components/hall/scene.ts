@@ -17,7 +17,7 @@ const FOV = 32
 const LOW_WALL = 0.45
 
 export type { Handle, TableLook }
-export type Look = { selected?: string | null; busy?: ReadonlySet<string>; pale?: ReadonlySet<string>; edit?: boolean }
+export type Look = { selected?: string | null; busy?: ReadonlySet<string>; pale?: ReadonlySet<string>; seated?: ReadonlySet<string>; soon?: ReadonlySet<string>; edit?: boolean }
 export type Hit = { key: string; handle?: Handle }
 export type HallScene = ReturnType<typeof createHallScene>
 type Entry = { sig: string; look: TableLook; group: Group; item: PlanItem; born: number; bump: number; lift: number; liftTo: number; edge: number; sway: Object3D[]; sprites: Sprite[]; phase: number }
@@ -168,7 +168,7 @@ export function createHallScene(canvas: HTMLCanvasElement, { still = false, idle
   const entries = new Map<string, Entry>()
   const leaving: Array<{ group: Group; at: number }> = []
   let look: Look = {}
-  const lookOf = (item: PlanItem): TableLook => (!isTable(item) || look.edit ? 'free' : look.selected === item.key ? 'selected' : look.busy?.has(item.key) ? 'busy' : look.pale?.has(item.key) ? 'pale' : 'free')
+  const lookOf = (item: PlanItem): TableLook => (!isTable(item) || look.edit ? 'free' : look.selected === item.key ? 'selected' : look.seated?.has(item.key) ? 'seated' : look.soon?.has(item.key) ? 'soon' : look.busy?.has(item.key) ? 'busy' : look.pale?.has(item.key) ? 'pale' : 'free')
   /** На какой стене комнаты стоит дверь или окно: 0 — дальняя, 1 — ближняя, 2 — левая, 3 — правая; −1 — ни на какой. */
   const edgeOf = (item: PlanItem, h: Hall) => (item.kind !== 'door' && item.kind !== 'window' ? -1 : [item.y, h.length - item.y, item.x, h.width - item.x].findIndex((gap) => gap <= 14))
   /** В какую сторону от окна лежит зал: туда падает свет. */

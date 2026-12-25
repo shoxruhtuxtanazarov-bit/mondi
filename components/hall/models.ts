@@ -15,7 +15,8 @@ export const M = 0.01
 export const WALL_H = 1.2
 export const WALL_T = 0.14
 
-export type TableLook = 'free' | 'busy' | 'selected' | 'pale'
+/** seated — за столом сидят гости, soon — на ближайшее время есть бронь (план зала в панели). */
+export type TableLook = 'free' | 'busy' | 'selected' | 'pale' | 'seated' | 'soon'
 export type Handle = 'size' | 'rotate'
 
 /* ---------- рисованные текстуры ---------- */
@@ -243,7 +244,7 @@ function spotTexture(inner: string, outer: string) {
   })
 }
 
-const BADGE: Record<TableLook, [string, string]> = { free: ['#007a97', '#ffffff'], busy: ['#8b9aa0', '#ffffff'], selected: ['#ef7d1a', '#ffffff'], pale: ['#d5e1e5', '#607f8a'] }
+const BADGE: Record<TableLook, [string, string]> = { free: ['#007a97', '#ffffff'], busy: ['#8b9aa0', '#ffffff'], selected: ['#ef7d1a', '#ffffff'], pale: ['#d5e1e5', '#607f8a'], seated: ['#c0392b', '#ffffff'], soon: ['#e0a100', '#3a2a00'] }
 
 /** Значок с номером стола: всегда повёрнут к зрителю. Возвращает и отношение сторон. */
 function badgeTexture(text: string, look: TableLook): [Texture, number] {
@@ -482,9 +483,9 @@ export function createModels(mats: Materials) {
     const d = item.depth * M
     const style = styleOf(item)
     const plain = look === 'free' || look === 'selected'
-    const [topColor, rough] = look === 'busy' ? ['#bcc6c9', 0.7] : look === 'pale' ? ['#e9dfd2', 0.7] : TABLE_TOP[style]
+    const [topColor, rough] = look === 'busy' ? ['#bcc6c9', 0.7] : look === 'pale' ? ['#e9dfd2', 0.7] : look === 'seated' ? ['#e9a59c', 0.6] : look === 'soon' ? ['#f6d67a', 0.6] : TABLE_TOP[style]
     const top = look === 'selected' ? solid('#ffb672', 0.5, { emissive: '#ff9a41', emissiveIntensity: 0.3 }) : plain && style === 'marble' ? mapped('marble', marbleTexture, rough) : solid(topColor, rough)
-    const seat = solid(look === 'busy' ? '#9aa9ae' : look === 'pale' ? '#c9d9de' : look === 'selected' ? '#ef7d1a' : colorOf(item), 0.85)
+    const seat = solid(look === 'busy' ? '#9aa9ae' : look === 'pale' ? '#c9d9de' : look === 'selected' ? '#ef7d1a' : look === 'seated' ? '#c0392b' : look === 'soon' ? '#d9a514' : colorOf(item), 0.85)
     const legs = !plain ? solid('#a9b4b8', 0.6) : style === 'wood' ? wood : metal
     const under = solid(tint(topColor, -0.18), 0.7)
     if (isRound(item)) {

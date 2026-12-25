@@ -2,16 +2,17 @@
 
 import { useMemo, useRef, useState } from 'react'
 import { AspectRatio, Box, Button, Center, chakra, Flex, Grid, HStack, IconButton, Image, Input, Spinner, Stack, Switch, Text, Textarea } from '@chakra-ui/react'
-import { CircleCheckBig, CircleOff, FolderPlus, ImagePlus, Info, Layers, LayoutGrid, Pencil, Plus, SearchX, Sparkles, Trash2, Utensils, UtensilsCrossed } from 'lucide-react'
+import { Archive as ArchiveIcon, CircleCheckBig, CircleOff, FolderPlus, ImagePlus, Info, Layers, LayoutGrid, Pencil, Plus, SearchX, Sparkles, Trash2, Undo2, Utensils, UtensilsCrossed } from 'lucide-react'
 import { ApiError, errorText, rows } from '@/lib/api'
 import { formatPrice, normalize } from '@/lib/format'
 import { bySort, photoUrl, useLoad, useOrderFromUrl, usePanel } from './core'
 import { Await, Card, Confirm, Empty, Failure, Labeled, Modal, MoneyField, Pick, SearchField, Seg } from './ui'
 
-type Category = { id: number; name: string; image?: string | null; sort?: number | null }
-type Dish = { id: number; name: string; price: string | number; discount?: string | number | null; description?: string | null; image?: string | null; sort?: number | null; type?: boolean | null; new?: boolean | null; is_available?: boolean; category_id?: number | null; category?: Category | null }
+type Category = { id: number; name: string; image?: string | null; sort?: number | null; is_archived?: boolean | null }
+type Dish = { id: number; name: string; price: string | number; discount?: string | number | null; description?: string | null; image?: string | null; sort?: number | null; type?: boolean | null; new?: boolean | null; is_available?: boolean; is_archived?: boolean | null; category_id?: number | null; category?: Category | null }
 type Editing = { kind: 'dish'; item: Dish | null } | { kind: 'category'; item: Category | null } | null
 type Removing = { kind: 'dish'; item: Dish } | { kind: 'category'; item: Category } | null
+type Archive = { categories: Category[]; menu: Dish[] }
 
 const isOn = (d: Dish) => d.is_available !== false
 const catOf = (d: Dish) => d.category_id ?? d.category?.id ?? 0
@@ -20,7 +21,13 @@ export function Menu() {
   const { t, lang, call, say } = usePanel()
   const menu = useLoad(async () => rows<Dish>(await call('/menu')), 'menu')
   const cats = useLoad(async () => rows<Category>(await call('/category')).sort(bySort), 'category')
-  const [tab, setTab] = useState<'dishes' | 'categories'>('dishes')
+  // Архив: блюда и категории, убранные с сайта без удаления. Не загрузился — мешает только своей вкладке.
+  const archive = useLoad(async (): Promise<Archive> => {
+    const a = await call<{ categories?: unknown; menu?: unknown } | null>('/menu/archive')
+    return { categories: rows<Category>(a?.categories).sort(bySort), menu: rows<Dish>(a?.menu).sort(bySort) }
+  }, 'menu-archive')
+  const [tab, setTab] = useState<'dishes' | 'categories' | 'archive'>('dishes')
+  const [archiving, setArchiving] = useState<Removing>(null)
   const [q, setQ] = useState('')
   const [category, setCategory] = useState('')
   const [state, setState] = useState<'all' | 'on' | 'off'>('all')
@@ -58,6 +65,21 @@ export function Menu() {
   const reload = () => {
     void menu.reload()
     void cats.reload()
+    void archive.reload()
+  }
+  const setArchived = async ({ kind, item }: NonNullable<Removing>, is_archived: boolean) => {
+    setBusy(item.id)
+    try {
+      await call(`/${kind === 'dish' ? 'menu' : 'category'}/${item.id}`, { method: 'PUT', body: { is_archived } })
+      say(is_archived ? t.arch.done(item.name) : t.arch.restored(item.name))
+      return true
+    } catch (err) {
+      say(errorText(err, lang), true)
+      return false
+    } finally {
+      setBusy(null)
+      reload()
+    }
   }
   const remove = async ({ kind, item }: NonNullable<Removing>) => {
     try {
@@ -77,13 +99,13 @@ export function Menu() {
   return (
     <Stack gap="4">
       <Flex gap="3" wrap="wrap" align="center">
-        <Seg label={t.sections.menu} value={tab} onChange={setTab} items={[{ value: 'dishes', label: t.menuTabs.dishes, icon: Utensils, count: menu.data?.length }, { value: 'categories', label: t.menuTabs.categories, icon: LayoutGrid, count: cats.data?.length }]} />
+        <Seg label={t.sections.menu} value={tab} onChange={setTab} items={[{ value: 'dishes', label: t.menuTabs.dishes, icon: Utensils, count: menu.data?.length }, { value: 'categories', label: t.menuTabs.categories, icon: LayoutGrid, count: cats.data?.length }, { value: 'archive', label: t.menuTabs.archive, icon: ArchiveIcon, count: archive.data ? archive.data.categories.length + archive.data.menu.length : undefined }]} />
         <HStack ml={{ md: 'auto' }}>
           {tab === 'dishes' ? (
             <Button size="lg" onClick={() => setEditing({ kind: 'dish', item: null })}><Plus /> {t.addDish}</Button>
-          ) : (
+          ) : tab === 'categories' ? (
             <Button size="lg" onClick={() => setEditing({ kind: 'category', item: null })}><FolderPlus /> {t.addCategory}</Button>
-          )}
+          ) : null}
         </HStack>
       </Flex>
       {tab === 'dishes' && (
@@ -93,8 +115,13 @@ export function Menu() {
           <Seg label={t.status} value={state} onChange={setState} items={[{ value: 'all', label: t.availability.all, icon: Layers, count: found.length }, { value: 'on', label: t.availability.on, icon: CircleCheckBig, count: found.length - off }, { value: 'off', label: t.availability.off, icon: CircleOff, count: off, tone: 'warm' }]} />
         </Flex>
       )}
-      <HStack color="gray.600" gap="2" align="start" fontSize="sm"><Box mt="0.5" flex="none"><Info size={16} /></Box> {tab === 'dishes' ? `${t.menuHint} ${t.siteDelay}` : `${t.newCategoryHint} ${t.siteDelay}`}</HStack>
+      <HStack color="gray.600" gap="2" align="start" fontSize="sm"><Box mt="0.5" flex="none"><Info size={16} /></Box> {tab === 'dishes' ? `${t.menuHint} ${t.siteDelay}` : tab === 'categories' ? `${t.newCategoryHint} ${t.siteDelay}` : t.arch.hint}</HStack>
 
+      {tab === 'archive' ? (
+        <Await error={archive.error} ready={Boolean(archive.data)} rows={3} height="96px" empty={archive.data && !archive.data.categories.length && !archive.data.menu.length && <Empty icon={ArchiveIcon} title={t.arch.empty} />}>
+          {archive.data && <ArchiveList data={archive.data} busy={busy} onRestore={(what) => void setArchived(what, false)} />}
+        </Await>
+      ) : (
       <Await error={menu.error || cats.error} ready={Boolean(menu.data && cats.data)} rows={4} height="120px">
         {tab === 'dishes' ? (
           groups.length ? (
@@ -122,6 +149,7 @@ export function Menu() {
                     <HStack>
                       <Button size="sm" variant="surface" flex="1" onClick={() => (setCategory(String(c.id)), setQ(''), setState('all'), setTab('dishes'))}><Utensils /> {t.menuTabs.dishes}</Button>
                       <IconButton size="sm" variant="surface" aria-label={`${t.editUser}: ${c.name}`} onClick={() => setEditing({ kind: 'category', item: c })}><Pencil /></IconButton>
+                      <IconButton size="sm" variant="surface" data-archive-category={c.id} aria-label={`${t.arch.toArchive}: ${c.name}`} title={t.arch.toArchive} onClick={() => setArchiving({ kind: 'category', item: c })}><ArchiveIcon /></IconButton>
                       <IconButton size="sm" variant="surface" colorPalette="red" aria-label={`${t.remove}: ${c.name}`} onClick={() => (count ? say(t.categoryBusy, true) : setRemoving({ kind: 'category', item: c }))}><Trash2 /></IconButton>
                     </HStack>
                   </Stack>
@@ -131,9 +159,20 @@ export function Menu() {
           </Grid>
         )}
       </Await>
+      )}
 
       {dialog?.kind === 'dish' && cats.data && (
-        <DishDialog key={dialog.item?.id ?? 'new'} dish={dialog.item} categories={cats.data} dishes={dishes} category={category} onClose={closeDialog} onDone={reload} onRemove={(item) => setRemoving({ kind: 'dish', item })} />
+        <DishDialog key={dialog.item?.id ?? 'new'} dish={dialog.item} categories={cats.data} dishes={dishes} category={category} onClose={closeDialog} onDone={reload} onRemove={(item) => setRemoving({ kind: 'dish', item })} onArchive={(item) => setArchiving({ kind: 'dish', item })} />
+      )}
+      {archiving && (
+        <Confirm
+          icon={ArchiveIcon}
+          title={archiving.kind === 'dish' ? t.arch.dish(archiving.item.name) : t.arch.category(archiving.item.name)}
+          hint={archiving.kind === 'dish' ? t.arch.dishHint : t.arch.categoryHint(dishes.filter((d) => catOf(d) === archiving.item.id).length)}
+          yes={t.arch.toArchive}
+          onYes={() => setArchived(archiving, true)}
+          onClose={() => setArchiving(null)}
+        />
       )}
       {dialog?.kind === 'category' && <CategoryDialog key={dialog.item?.id ?? 'new'} category={dialog.item} last={cats.data?.at(-1)?.sort ?? 0} onClose={closeDialog} onDone={reload} />}
       {removing && (
@@ -146,6 +185,54 @@ export function Menu() {
           onClose={() => setRemoving(null)}
           extra={removing.kind === 'dish' && isOn(removing.item) ? (close) => <Button variant="surface" onClick={async () => (await toggle(removing.item, false)) && close()}><CircleOff /> {t.hideDish}</Button> : undefined}
         />
+      )}
+    </Stack>
+  )
+}
+
+/** Архив: сначала категории, потом блюда. Блюдо из архивной категории вернётся на сайт только вместе с ней. */
+function ArchiveList({ data, busy, onRestore }: { data: Archive; busy: number | null; onRestore: (what: NonNullable<Removing>) => void }) {
+  const { t } = usePanel()
+  const hidden = new Set(data.categories.map((c) => c.id))
+  return (
+    <Stack gap="5" data-archive>
+      {data.categories.length > 0 && (
+        <Stack as="section" gap="3">
+          <HStack><Text as="h2" fontWeight="700" fontSize="lg">{t.menuTabs.categories}</Text><Text color="gray.600">{data.categories.length}</Text></HStack>
+          <Grid templateColumns="repeat(auto-fill, minmax(min(100%, 300px), 1fr))" gap="3">
+            {data.categories.map((c) => (
+              <Card key={c.id} p="3" display="flex" flexWrap="wrap" gap="3" alignItems="center">
+                <Box boxSize="16" rounded="l2" overflow="hidden" bg="gray.200" flex="none" filter="grayscale(1) opacity(.7)" css={{ '& > *': { width: '100%', height: '100%' } }}><Photo file={c.image} /></Box>
+                <Box flex="1" minW="150px">
+                  <Text fontWeight="700" lineHeight="1.25">{c.name}</Text>
+                  <Text color="gray.600" fontSize="sm">{t.dishCount(data.menu.filter((d) => catOf(d) === c.id).length)}</Text>
+                </Box>
+                <Button size="sm" variant="surface" ml="auto" data-restore-category={c.id} loading={busy === c.id} onClick={() => onRestore({ kind: 'category', item: c })}><Undo2 /> {t.arch.restore}</Button>
+              </Card>
+            ))}
+          </Grid>
+        </Stack>
+      )}
+      {data.menu.length > 0 && (
+        <Stack as="section" gap="3">
+          <HStack><Text as="h2" fontWeight="700" fontSize="lg">{t.menuTabs.dishes}</Text><Text color="gray.600">{data.menu.length}</Text></HStack>
+          <Grid templateColumns="repeat(auto-fill, minmax(min(100%, 300px), 1fr))" gap="3">
+            {data.menu.map((d) => {
+              const withCategory = hidden.has(catOf(d))
+              return (
+                <Card key={d.id} p="3" display="flex" flexWrap="wrap" gap="3" alignItems="center">
+                  <Box boxSize="16" rounded="l2" overflow="hidden" bg="gray.200" flex="none" filter="grayscale(1) opacity(.7)" css={{ '& > *': { width: '100%', height: '100%' } }}><Photo file={d.image} /></Box>
+                  <Box flex="1" minW="150px">
+                    <Text fontWeight="700" lineHeight="1.25">{d.name}</Text>
+                    <Text color="gray.600" fontSize="sm" fontVariantNumeric="tabular-nums">{formatPrice(Number(d.price) || 0)} {t.currency}{d.category?.name ? ` · ${d.category.name}` : ''}</Text>
+                    {withCategory && <Text color="warm.700" fontSize="sm">{t.arch.withCategory}</Text>}
+                  </Box>
+                  {(d.is_archived === true || !withCategory) && <Button size="sm" variant="surface" ml="auto" data-restore-dish={d.id} loading={busy === d.id} onClick={() => onRestore({ kind: 'dish', item: d })}><Undo2 /> {t.arch.restore}</Button>}
+                </Card>
+              )
+            })}
+          </Grid>
+        </Stack>
       )}
     </Stack>
   )
@@ -297,9 +384,10 @@ function useSave(path: string, item: { id: number; image?: string | null } | nul
   return { busy, failure, save }
 }
 
-function DishDialog({ dish, categories, dishes, category, onClose, onDone, onRemove }: { dish: Dish | null; categories: Category[]; dishes: Dish[]; category: string; onClose: () => void; onDone: () => void; onRemove: (d: Dish) => void }) {
-  // Вопрос об удалении задаём, когда это окно совсем закрылось: открытый поверх закрылся бы вместе с ним.
+function DishDialog({ dish, categories, dishes, category, onClose, onDone, onRemove, onArchive }: { dish: Dish | null; categories: Category[]; dishes: Dish[]; category: string; onClose: () => void; onDone: () => void; onRemove: (d: Dish) => void; onArchive: (d: Dish) => void }) {
+  // Вопрос об удалении или архиве задаём, когда это окно совсем закрылось: открытый поверх закрылся бы вместе с ним.
   const removing = useRef(false)
+  const archiving = useRef(false)
   const { t } = usePanel()
   const [name, setName] = useState(dish?.name ?? '')
   const [price, setPrice] = useState(dish ? String(Number(dish.price) || '') : '')
@@ -321,7 +409,7 @@ function DishDialog({ dish, categories, dishes, category, onClose, onDone, onRem
       tone="warm"
       title={dish ? t.editDish : t.addDish}
       hint={t.siteDelay}
-      onClose={() => (onClose(), removing.current && dish && onRemove(dish))}
+      onClose={() => (onClose(), dish && (removing.current ? onRemove(dish) : archiving.current && onArchive(dish)))}
       onSubmit={async (close) => {
         setTried(true)
         if (Object.values(bad).some(Boolean)) return
@@ -334,7 +422,10 @@ function DishDialog({ dish, categories, dishes, category, onClose, onDone, onRem
       footer={(close) => (
         <>
           {dish ? (
-            <Button type="button" variant="ghost" colorPalette="red" mr="auto" onClick={() => ((removing.current = true), close())}><Trash2 /> {t.remove}</Button>
+            <HStack mr="auto" gap="1" wrap="wrap">
+              <Button type="button" variant="ghost" colorPalette="red" onClick={() => ((removing.current = true), close())}><Trash2 /> {t.remove}</Button>
+              <Button type="button" variant="ghost" colorPalette="gray" data-archive-dish onClick={() => ((archiving.current = true), close())}><ArchiveIcon /> {t.arch.toArchive}</Button>
+            </HStack>
           ) : (
             <Button type="button" variant="ghost" colorPalette="gray" mr="auto" onClick={close}>{t.cancel}</Button>
           )}

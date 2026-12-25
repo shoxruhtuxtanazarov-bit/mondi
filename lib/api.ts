@@ -15,6 +15,8 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public retryAfter = 0,
+    /** Код причины из поля error: по нему панель отличает «за столом гости» от «стол забронирован». */
+    public code = '',
   ) {
     super(message)
   }
@@ -87,7 +89,7 @@ export async function api<T>(path: string, { method = 'GET', body, token, signal
   const raw = data?.message
   const message = Array.isArray(raw) ? raw.join('\n') : typeof raw === 'string' ? raw : ''
   const retry = Number(data?.retry_after) || Number(res.headers.get('Retry-After')) || 0
-  throw new ApiError(res.status, message, res.status === 429 ? Math.max(1, Math.ceil(retry || 30)) : 0)
+  throw new ApiError(res.status, message, res.status === 429 ? Math.max(1, Math.ceil(retry || 30)) : 0, typeof data?.error === 'string' ? data.error : '')
 }
 
 /** Список из ответа: сам массив либо { records } / { data } / { items } рядом с нумерацией страниц. */
@@ -158,7 +160,8 @@ export type OrderType = 'delivery' | 'pickup' | 'dine_in'
 export type OrderStatus = 'pending' | 'preparing' | 'ready' | 'on_the_way' | 'delivered' | 'cancelled'
 export type PaymentMethod = 'cash' | 'card_on_delivery' | 'payme' | 'click'
 export type PaymentStatus = 'unpaid' | 'paid' | 'refund_required' | 'refunded'
-export type ReservationStatus = 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show'
+/** seated — гость сидит за столом; completed — гость ушёл, стол свободен. */
+export type ReservationStatus = 'pending' | 'confirmed' | 'seated' | 'completed' | 'cancelled' | 'no_show'
 
 export const PAYMENT_METHODS: PaymentMethod[] = ['cash', 'card_on_delivery', 'payme', 'click']
 /**
@@ -245,6 +248,7 @@ export type Reservation = {
   table_label: string | null
   /** Стол с плана зала. Поля нет, пока backend не знает о залах. */
   table_id?: number | null
+  table?: { id: number; label?: string | null; seats?: number | null; hall_id?: number; hall_name?: string } | null
   order_id: number | null
 }
 
@@ -293,6 +297,11 @@ export const PAYMENT_STATUS: Labels<PaymentStatus> = {
   uz: { unpaid: 'To‘lanmagan', paid: 'To‘landi', refund_required: 'Pulni qaytarish kerak', refunded: 'Pul qaytarildi' },
 }
 export const RESERVATION_STATUS: Labels<ReservationStatus> = {
-  ru: { pending: 'Ждёт подтверждения', confirmed: 'Подтверждена', completed: 'Гость пришёл', cancelled: 'Отменена', no_show: 'Гость не пришёл' },
-  uz: { pending: 'Kutilmoqda', confirmed: 'Tasdiqlandi', completed: 'Mehmon keldi', cancelled: 'Bekor qilindi', no_show: 'Mehmon kelmadi' },
+  ru: { pending: 'Ждёт подтверждения', confirmed: 'Подтверждена', seated: 'Гость за столом', completed: 'Гость ушёл', cancelled: 'Отменена', no_show: 'Гость не пришёл' },
+  uz: { pending: 'Kutilmoqda', confirmed: 'Tasdiqlandi', seated: 'Mehmon o‘tiribdi', completed: 'Mehmon ketdi', cancelled: 'Bekor qilindi', no_show: 'Mehmon kelmadi' },
+}
+/** Те же статусы словами для самого гостя («Мои брони»). */
+export const MY_RESERVATION_STATUS: Labels<ReservationStatus> = {
+  ru: { pending: 'Ждёт подтверждения', confirmed: 'Подтверждена', seated: 'Вы в кафе', completed: 'Визит завершён', cancelled: 'Отменена', no_show: 'Вы не пришли' },
+  uz: { pending: 'Kutilmoqda', confirmed: 'Tasdiqlandi', seated: 'Siz kafedasiz', completed: 'Tashrif yakunlandi', cancelled: 'Bekor qilindi', no_show: 'Kelmadingiz' },
 }

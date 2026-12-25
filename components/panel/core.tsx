@@ -41,6 +41,8 @@ export type Dispatch = {
 export type StaffReservation = Reservation & { customer_name?: string; customer_phone?: string; full_name?: string; customer?: { full_name?: string; phone?: string } | null; staff_note?: string | null }
 
 export const guestName = (x: StaffOrder | StaffReservation) => x.customer_name ?? x.customer?.full_name ?? ('full_name' in x ? x.full_name : '') ?? ''
+/** Имя гостя в брони. Стол, занятый оператором без имени, сервер подписывает «Mehmon» — показываем своё слово на языке панели. */
+export const bookingGuest = (r: StaffReservation, spare: string) => (guestName(r) && guestName(r) !== 'Mehmon' ? guestName(r) : spare)
 export const guestPhone = (x: StaffOrder | StaffReservation) => x.customer_phone ?? x.customer?.phone ?? ''
 export const person = (x: Named) => (typeof x === 'string' ? x : (x?.name ?? x?.full_name ?? ''))
 export const prettyPhone = (phone: string) => (phone ? `+998 ${formatPhone(phoneDigits(phone))}` : '')
@@ -115,10 +117,12 @@ export function useTicker(ms: number, fn: () => void) {
 const warmed = new Map<string, unknown>()
 export const warm = (key: string, data: unknown) => void warmed.set(key, data)
 export const forgetWarm = () => warmed.clear()
+/** Брони «в работе»: ждут ответа, подтверждены или гость уже сидит за столом. */
+export const WORK_STATUSES = 'pending,confirmed,seated'
 /** Что раздел запрашивает первым делом. */
 export const FIRST = {
   archive: () => '/staff/orders' + query({ page: 1 }),
-  bookings: () => '/reservations' + query({ status: 'pending,confirmed', from: cafeDay(), page: 1 }),
+  bookings: () => '/reservations' + query({ status: WORK_STATUSES, from: cafeDay(), page: 1 }),
   customers: () => '/customer' + query({ page: 1 }),
   stats: () => '/staff/orders/stats' + query({ from: cafeDay(), to: cafeDay() }),
 }

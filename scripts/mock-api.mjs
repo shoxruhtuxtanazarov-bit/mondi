@@ -34,8 +34,8 @@ const categories = snapshot.map(({ id, name, sort, image }) => ({ id, name, sort
 const photos = new Map() // имя → { type, data }
 const asBool = (v) => v === true || v === 'true'
 function dishFields(body) {
-  const b = { ...dto(body, ['name', 'sort', 'image', 'price', 'discount', 'description', 'category_id', 'type', 'new', 'is_available']) }
-  for (const key of ['type', 'new', 'is_available']) if (key in b) b[key] = asBool(b[key])
+  const b = { ...dto(body, ['name', 'sort', 'image', 'price', 'discount', 'description', 'category_id', 'type', 'new', 'is_available', 'is_archived']) }
+  for (const key of ['type', 'new', 'is_available', 'is_archived']) if (key in b) b[key] = asBool(b[key])
   if ('sort' in b) b.sort = Number(b.sort)
   if ('category_id' in b) {
     b.category_id = Number(b.category_id)
@@ -44,7 +44,10 @@ function dishFields(body) {
   }
   return b
 }
-const categoryFields = (body) => { const b = { ...dto(body, ['name', 'sort', 'image']) }; if ('sort' in b) b.sort = Number(b.sort); return b }
+const categoryFields = (body) => { const b = { ...dto(body, ['name', 'sort', 'image', 'is_archived']) }; if ('sort' in b) b.sort = Number(b.sort); if ('is_archived' in b) b.is_archived = asBool(b.is_archived); return b }
+// Архив (ТЗ, B7): блюдо или категория не видны гостям, но данные и фото остаются. Архивная категория прячет и свои блюда.
+const shelved = (d) => Boolean(categories.find((c) => c.id === d.category_id)?.is_archived)
+const onSale = (d) => !d.is_archived && !shelved(d)
 async function readBody(req) {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
@@ -204,7 +207,7 @@ function lines(items) {
   if (!Array.isArray(items) || !items.length || items.length > 50) fail(400, ['items: 1–50 ta'])
   return items.map((row) => {
     dto(row, ['menu_id', 'quantity'])
-    const dish = menu.find((m) => m.id === row.menu_id) ?? fail(400, 'Taom topilmadi')
+    const dish = menu.find((m) => m.id === row.menu_id && onSale(m)) ?? fail(400, 'Taom topilmadi')
     if (!dish.is_available) fail(400, `«${dish.name}» hozircha yo‘q`)
     if (!Number.isInteger(row.quantity) || row.quantity < 1 || row.quantity > 50) fail(400, ['quantity: 1–50'])
     return { menu_id: dish.id, name: dish.name, price: Number(dish.price), quantity: row.quantity, sum: Number(dish.price) * row.quantity }
@@ -332,7 +335,18 @@ function hallItems(hall, list) {
   })
 }
 const tableOf = (tableId) => { for (const h of halls) { const t = h.items.find((x) => x.id === tableId && x.kind === 'table'); if (t) return { hall: h, table: t } } return null }
-const holds = (r, at) => r.table_id && ['pending', 'confirmed'].includes(r.status) && Math.abs(new Date(r.reserved_at) - new Date(at)) < TABLE_HOLD_MIN * 60000
+// Стол держит бронь на своё время, а севший гость — ближайшие два часа от «сейчас», пока оператор не освободит стол.
+const holds = (r, at) => r.table_id && (
+  r.status === 'seated' ? new Date(at) - Date.now() < TABLE_HOLD_MIN * 60000
+    : ['pending', 'confirmed'].includes(r.status) && Math.abs(new Date(r.reserved_at) - new Date(at)) < TABLE_HOLD_MIN * 60000)
+const sitsAt = (tableId, except = 0) => reservations.find((r) => r.id !== except && r.table_id === tableId && r.status === 'seated')
+const hhmm = (iso) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Tashkent', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso))
+/** Проверки оператора (ТЗ, B4): за столом сидят — 409 TableSeated; рядом по времени бронь — 409 TableBooked, обходится force. */
+function tableFree(tableId, at, force, except = 0) {
+  if (sitsAt(tableId, except) && new Date(at) - Date.now() < TABLE_HOLD_MIN * 60000) fail(409, 'Stolda mehmon o‘tiribdi. Avval stolni bo‘shating.', { error: 'TableSeated' })
+  const near = reservations.find((r) => r.id !== except && r.table_id === tableId && ['pending', 'confirmed'].includes(r.status) && Math.abs(new Date(r.reserved_at) - new Date(at)) < TABLE_HOLD_MIN * 60000)
+  if (near && !force) fail(409, `Bu stolga soat ${hhmm(near.reserved_at)} ga bron bor`, { error: 'TableBooked' })
+}
 const busyTables = (at, except = 0) => [...new Set(reservations.filter((r) => r.id !== except && holds(r, at)).map((r) => r.table_id))]
 /** Сажает бронь за стол (или снимает с него). Гостю доступны только открытые залы и столы, куда помещается компания. */
 function seat(r, tableId, guest) {
@@ -348,8 +362,9 @@ function seat(r, tableId, guest) {
 const unseat = (gone) => { for (const r of reservations) if (r.table_id && gone(r.table_id)) Object.assign(r, { table_id: null, table: null }) }
 
 const routes = [
-  ['GET', '/menu', () => menu],
-  ['GET', '/category', () => categories],
+  ['GET', '/menu', () => menu.filter(onSale)],
+  ['GET', '/category', () => categories.filter((c) => !c.is_archived)],
+  ['GET', '/menu/archive', (c) => { staffOf(c.req, ...ADMINS); return { categories: categories.filter((x) => x.is_archived), menu: menu.filter((d) => !onSale(d)) } }],
   // Меню правит форма с фото (multipart): так же её присылала прежняя админка.
   ['POST', '/menu', (c) => {
     staffOf(c.req, ...ADMINS)
@@ -466,11 +481,31 @@ const routes = [
   ['GET', '/reservations/my', (c) => { const s = customerOf(c.req); return reservations.filter((r) => r.customer_id === s.customer.id) }],
   ['POST', '/reservations/my/:id/cancel', (c) => { const s = customerOf(c.req); const r = find(reservations.filter((x) => x.customer_id === s.customer.id), c.p.id, 'Bron topilmadi'); r.status = 'cancelled'; return { message: 'ok', reservation: r } }],
   ['GET', '/reservations', (c) => { staffOf(c.req, ...OFFICE); return paged(reservations.filter((r) => inList(r.status, c.q.get('status')) && between(r.reserved_at, c.q)), c.q) }],
+  // Оператор сам занимает стол: без времени — гость уже сел, со временем — бронь по телефону (сразу подтверждена).
+  ['POST', '/reservations/staff', (c) => {
+    hallsOn()
+    staffOf(c.req, ...OFFICE)
+    const b = dto(c.body, ['table_id', 'reserved_at', 'guests', 'full_name', 'phone', 'staff_note', 'force'])
+    const found = Number.isInteger(b.table_id) ? tableOf(b.table_id) : null
+    if (!found) fail(400, ['table_id: stol topilmadi'])
+    if (b.reserved_at !== undefined && Number.isNaN(Date.parse(b.reserved_at))) fail(400, ['reserved_at: ISO 8601'])
+    if (b.guests !== undefined && (!Number.isInteger(b.guests) || b.guests < 1 || b.guests > 50)) fail(400, ['guests: 1–50'])
+    const at = b.reserved_at ?? now()
+    tableFree(found.table.id, at, b.force === true)
+    const r = { id: id(), status: b.reserved_at ? 'confirmed' : 'seated', reserved_at: at, guests: b.guests ?? found.table.seats, comment: null, table_id: null, table: null, table_label: null, staff_note: b.staff_note ?? null, order_id: null, customer_id: null, customer_name: b.full_name ?? 'Mehmon', customer_phone: b.phone ? phone(b.phone) : '', by_staff: true }
+    Object.assign(r, { table_id: found.table.id, table: { id: found.table.id, label: found.table.label, seats: found.table.seats, hall_id: found.hall.id, hall_name: found.hall.name }, table_label: `${found.hall.name} · ${found.table.label}` })
+    reservations.unshift(r)
+    return { message: 'Reservation created', reservation: r }
+  }],
   ['PATCH', '/reservations/:id', (c) => {
     staffOf(c.req, ...OFFICE)
     const r = find(reservations, c.p.id, 'Bron topilmadi')
-    const { table_id, ...rest } = dto(c.body, ['status', 'table_label', 'staff_note', ...(NO_HALLS ? [] : ['table_id'])])
+    const { table_id, force, ...rest } = dto(c.body, ['status', 'table_label', 'staff_note', 'force', ...(NO_HALLS ? [] : ['table_id'])])
+    if (rest.status && !['pending', 'confirmed', 'seated', 'completed', 'cancelled', 'no_show'].includes(rest.status)) fail(400, ['status noto‘g‘ri'])
     if (table_id !== undefined) seat(r, table_id, false)
+    // Гость пришёл: за его столом не должен сидеть кто-то другой.
+    if (rest.status === 'seated' && r.table_id && sitsAt(r.table_id, r.id)) fail(409, 'Stolda mehmon o‘tiribdi. Avval stolni bo‘shating.', { error: 'TableSeated' })
+    void force
     return Object.assign(r, rest)
   }],
 
@@ -583,7 +618,21 @@ const routes = [
     staffOf(c.req, ...ADMINS)
     const list = orders.filter((o) => between(o.createdAt, c.q))
     const ok = list.filter((o) => o.status === 'delivered')
-    return { orders_count: list.length, delivered_count: ok.length, revenue: ok.reduce((n, o) => n + view(o).total, 0), cancelled_count: list.filter((o) => o.status === 'cancelled').length, breakdown: ['delivery', 'pickup', 'dine_in'].map((type) => ({ type, count: list.filter((o) => o.type === type).length, total: ok.filter((o) => o.type === type).reduce((n, o) => n + view(o).total, 0) })) }
+    // Новый отчёт (ТЗ, B3): деньги за блюда и за доставку раздельно, способы оплаты и расчёт с Tez Yetkaz.
+    const sum = (rows) => ({ count: rows.length, items_revenue: rows.reduce((n, o) => n + o.items_total, 0), delivery_fees: rows.reduce((n, o) => n + o.delivery_fee, 0), total: rows.reduce((n, o) => n + o.items_total + o.delivery_fee, 0) })
+    const viaTy = (o) => o.type === 'delivery' && o.dispatch?.status === 'sent'
+    const all = sum(ok)
+    const cash = sum(ok.filter((o) => viaTy(o) && o.payment_method === 'cash'))
+    const prepaid = sum(ok.filter((o) => viaTy(o) && online(o)))
+    const back = list.filter((o) => o.payment_status === 'refund_required')
+    return {
+      orders_total: list.length, delivered_count: ok.length, cancelled_count: list.filter((o) => o.status === 'cancelled').length,
+      revenue: all.total, items_revenue: all.items_revenue, delivery_fees: all.delivery_fees,
+      payments: ['cash', 'card_on_delivery', 'payme', 'click'].map((method) => ({ method, ...sum(ok.filter((o) => o.payment_method === method)), held_by_courier: method === 'cash' ? cash.total : 0 })),
+      tez_yetkaz: { cash, prepaid, they_owe: cash.items_revenue, we_owe: prepaid.delivery_fees, balance: cash.items_revenue - prepaid.delivery_fees },
+      refund_required: { count: back.length, total: back.reduce((n, o) => n + o.items_total + o.delivery_fee, 0) },
+      breakdown: ['delivery', 'pickup', 'dine_in'].map((type) => ({ type, count: list.filter((o) => o.type === type).length, total: ok.filter((o) => o.type === type).reduce((n, o) => n + view(o).total, 0) })),
+    }
   }],
   ['GET', '/staff/orders', (c) => { staffOf(c.req, ...OFFICE); const q = c.q; return paged(orders.filter((o) => inList(o.status, q.get('status')) && inList(o.type, q.get('type')) && between(o.createdAt, q) && (!q.get('phone') || o.customer_phone.includes(q.get('phone')))).map(staffView), q) }],
   ['GET', '/staff/orders/:id', (c) => { staffOf(c.req, ...OFFICE); return staffView(find(orders, c.p.id)) }],
@@ -682,7 +731,18 @@ for (const [h, status, guests, who] of [[5, 'pending', 4, ali], [29, 'pending', 
   })
   // Подтверждённая бронь стенда сидит за столом 3: на её время он занят.
   const sitting = reservations.find((r) => r.status === 'confirmed')
-  if (sitting) seat(sitting, halls[0].items.find((x) => x.label === '3').id, false)
+  const tableId = (label) => halls[0].items.find((x) => x.label === label).id
+  if (sitting) seat(sitting, tableId('3'), false)
+  // Для плана зала в панели: за столом 1 уже сидят, стол 2 забронирован через час, стол 5 — на вечер.
+  const put = (label, status, minutes, guests, who) => {
+    const at = status === 'seated' ? new Date(Date.now() + minutes * 60000).toISOString() : new Date(Math.ceil((Date.now() + minutes * 60000) / 1800000) * 1800000).toISOString()
+    const r = { id: id(), status, reserved_at: at, guests, comment: null, table_id: null, table: null, table_label: null, staff_note: null, order_id: null, customer_id: who?.id ?? null, customer_name: who?.full_name ?? 'Mehmon', customer_phone: who?.phone ?? '', by_staff: !who }
+    reservations.push(r)
+    seat(r, tableId(label), false)
+  }
+  put('1', 'seated', -40, 2, null)
+  put('2', 'confirmed', 60, 4, ali)
+  if (new Date(Date.now() + 5 * 3600000).toISOString().slice(0, 10) === new Date().toISOString().slice(0, 10)) put('5', 'confirmed', 300, 6, lola)
 }
 
 // ---------- сокет (ТЗ, B8): сравниваем заказы и брони до и после запроса и рассылаем отличия ----------
@@ -716,8 +776,9 @@ function announce(before) {
   }
   for (const x of reservations) {
     const old = before.reservations.get(x.id)
-    const { id, status, reserved_at, guests, customer_name } = x
-    if (!old || old.status !== status) office.emit(old ? 'reservation:updated' : 'reservation:new', { id, status, reserved_at, guests, customer_name })
+    const { id, status, reserved_at, guests, customer_name, table_id } = x
+    // Стол, занятый самим оператором, приходит как обновление: звонить не о чем.
+    if (!old || old.status !== status) office.emit(old || x.by_staff ? 'reservation:updated' : 'reservation:new', { id, status, reserved_at, guests, customer_name, table_id })
   }
 }
 /** Вышел, сменили пароль или заблокировали — токен больше не действует, соединение закрываем. */
