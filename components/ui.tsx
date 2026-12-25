@@ -101,6 +101,22 @@ export function Parallax({ children, amount = 60, className = '', rotate = 0 }: 
   )
 }
 
+/* ---------- отдых анимаций за экраном ---------- */
+
+/**
+ * Блок ушёл с экрана — его бесконечные анимации замирают (атрибут data-away, см. globals.css), вернулся — идут дальше.
+ * Невидимое движение всё равно заставляет браузер перерисовывать экран 60 раз в секунду.
+ */
+export function useRest(ref: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const io = new IntersectionObserver(([e]) => el.toggleAttribute('data-away', !e.isIntersecting))
+    io.observe(el)
+    return () => io.disconnect()
+  }, [ref])
+}
+
 /* ---------- движение, привязанное к прокрутке блока ---------- */
 
 /**

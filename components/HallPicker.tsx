@@ -84,13 +84,28 @@ export function HallPicker({ date, time, guests, value: sent, onChange: send }: 
   const busyIds = useBusy(at, halls.length > 0 && !preview)
   const hall = halls.find((h) => h.id === hallId) ?? halls[0]
 
-  // 3D подгружаем, только когда гость долистал до плана: на первой загрузке страницы он не нужен.
+  // 3D подгружаем, только когда гость долистал до плана и остановился. Сборка зала занимает заметное время
+  // (на телефоне — полсекунды), и посреди прокрутки она выглядела бы как рывок страницы.
   useEffect(() => {
     const el = stage.current
     if (!el || near) return
-    const watch = new IntersectionObserver((list) => list.some((x) => x.isIntersecting) && setNear(true), { rootMargin: '400px' })
+    let seen = false
+    let timer = 0
+    const settle = () => {
+      clearTimeout(timer)
+      if (seen) timer = window.setTimeout(() => setNear(true), 180)
+    }
+    const watch = new IntersectionObserver((list) => {
+      seen = list.some((x) => x.isIntersecting)
+      settle()
+    })
     watch.observe(el)
-    return () => watch.disconnect()
+    window.addEventListener('scroll', settle, { passive: true })
+    return () => {
+      clearTimeout(timer)
+      watch.disconnect()
+      window.removeEventListener('scroll', settle)
+    }
   }, [near, hall])
 
   const state = (item: PlanItem) => (item.id && busyIds.has(item.id) ? 'busy' : !item.is_bookable || (item.seats ?? 0) < guests ? 'small' : 'free')

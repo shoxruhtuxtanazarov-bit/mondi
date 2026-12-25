@@ -296,7 +296,7 @@ export function runFx(canvas: HTMLCanvasElement, effect: Effect, box?: { zoom: n
   // с двойной плотностью это в 2–3 раза меньше точек на каждый кадр, а на глаз разницы нет.
   // quality: 0 — как задумано; 1 — холст ещё проще; 2 — к тому же через кадр и меньше частиц (слабый компьютер).
   let quality = 0
-  const density = () => Math.min(dpr, quality ? 1 : innerWidth * innerHeight > 2_200_000 ? 1.25 : 1.5)
+  const density = () => Math.min(dpr, quality || innerWidth * innerHeight > 1_400_000 ? 1 : 1.25)
   let k = density() * zoom
   const place = (e: PointerEvent) => {
     if (!box) return { x: e.clientX, y: e.clientY, inside: true }
@@ -435,9 +435,10 @@ export function runFx(canvas: HTMLCanvasElement, effect: Effect, box?: { zoom: n
         resize()
       }
     }
-    // На телефоне и на слабом компьютере рисуем не чаще ~30 раз в секунду: движение плавное и так, а батарея целее.
+    // Рисуем не чаще ~30 раз в секунду на любом устройстве: частицы летят медленно, глаз разницы не видит,
+    // а экран перерисовывается вдвое реже — это половина всей нагрузки от эффекта.
     // Считаем по времени, а не «через кадр»: если устройство само режет кадры (режим экономии), вдвое реже не станет.
-    if ((phone || quality > 1) && now - drawn < 28) return
+    if (now - drawn < 28) return
     drawn = now
     const dt = Math.min(0.06, (now - last) / 1000 || 0.016)
     last = now

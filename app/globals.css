@@ -222,10 +222,17 @@ a:hover > .text-link svg, .text-link:hover svg { transform: translateX(5px); }
 .hero__text > p:first-child { font-size: clamp(1rem, 1.25vw, 1.16rem); text-wrap: pretty; }
 .hero__actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
 .hero__status { display: flex; align-items: center; gap: 10px; margin-top: 24px; font-size: 0.97rem; }
-.hero__status i { width: 9px; height: 9px; border-radius: 50%; background: #fff; }
-.hero__status[data-open='true'] i { background: #a8f0b4; animation: ping 2.2s infinite; }
+.hero__status i { position: relative; flex: none; width: 9px; height: 9px; border-radius: 50%; background: #fff; }
+.hero__status[data-open='true'] i { background: #a8f0b4; }
+/* Волна от точки — отдельный кружок, у которого меняются только размер и прозрачность: тень вокруг точки
+   заставляла бы браузер заново рисовать весь текст первого экрана на каждом кадре. */
+.hero__status[data-open='true'] i::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: #a8f0b4; opacity: 0; animation: ping 2.2s infinite; }
 .hero__status[data-open='false'] i { background: var(--warm); }
-@keyframes ping { 0% { box-shadow: 0 0 0 0 rgba(168, 240, 180, 0.6); } 80%, 100% { box-shadow: 0 0 0 11px rgba(168, 240, 180, 0); } }
+@keyframes ping { 0% { transform: scale(1); opacity: 0.6; } 80%, 100% { transform: scale(3.4); opacity: 0; } }
+
+/* Блок не виден (ушёл с экрана или его закрыл следующий) — его бесконечные анимации стоят. См. useRest. */
+[data-away], [data-away] *, [data-away] *::before, [data-away] *::after,
+[data-covered], [data-covered] *, [data-covered] *::before, [data-covered] *::after { animation-play-state: paused !important; }
 
 .sheet { position: relative; z-index: 2; margin-top: -100svh; background: var(--page); border-radius: 44px 44px 0 0; box-shadow: 0 -30px 80px rgba(40, 16, 2, 0.35); }
 

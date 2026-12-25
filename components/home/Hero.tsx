@@ -6,7 +6,7 @@ import { useI18n, scrollToId } from '../app'
 import { useOpenNow } from '../Header'
 import { Greeting } from '../season'
 import { HeroDecor, HeroToys } from '../seasonDecor'
-import { Icon, ramp, useScrub } from '../ui'
+import { Icon, ramp, useRest, useScrub } from '../ui'
 import { Cup, type CupHandle } from './Cup'
 
 export function Hero() {
@@ -16,7 +16,10 @@ export function Hero() {
   const content = useRef<HTMLDivElement>(null)
   const open = useOpenNow()
 
+  useRest(ref)
   useScrub(ref, (raw) => {
+    // Следующий блок целиком закрыл первый экран — чашке, зёрнам и украшениям двигаться незачем.
+    ref.current?.toggleAttribute('data-covered', raw >= 1)
     // Первые 110 из 210 экранных процентов — движение чашки, дальше на неё наезжает следующий блок.
     const p = Math.min(1, raw * (210 / 110))
     cup.current?.draw(p)

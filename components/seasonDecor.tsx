@@ -63,6 +63,7 @@ export function HeaderTrim({ theme }: { theme?: ThemeId }) {
           '--x': `${(3 + (i * 94) / (TRIM_COUNT - 1)).toFixed(2)}%`,
           '--len': `${trim.lengths[i % trim.lengths.length]}px`,
           '--d': `${(-(i * 0.37) % 3).toFixed(2)}s`,
+          '--b': `${(-(i % 3) * 0.8).toFixed(1)}s`,
           '--t': `${(3.2 + ((i * 7) % 5) * 0.35).toFixed(2)}s`,
           '--c': trim.colors[i % trim.colors.length],
           '--s': `${(trim.kind === 'stiff' ? 0.75 + ((i * 5) % 4) * 0.14 : 1).toFixed(2)}`,

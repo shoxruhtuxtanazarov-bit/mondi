@@ -8,15 +8,17 @@
 .trim svg { flex: none; width: 17px; height: 17px; }
 /* Гирлянда: провод с провисом, лампочки мигают по очереди. */
 .trim[data-kind='lights']::before { content: ''; position: absolute; left: 0; right: 0; top: -6px; height: 10px; border-bottom: 1.5px solid #35474e; border-radius: 0 0 50% 50% / 0 0 100% 100%; }
-.trim[data-kind='lights'] i { top: 3px; }
+.trim[data-kind='lights'] i { top: 3px; animation: none; }
 .trim[data-kind='lights'] i::before { background: #35474e; }
-.trim[data-kind='lights'] svg { width: 13px; height: 15px; filter: drop-shadow(0 0 5px var(--c)); animation: trim-blink 1.9s ease-in-out var(--d) infinite; }
+/* Лампочки горят в три очереди и переключаются разом, как у настоящей гирлянды. Экран при этом обновляется
+   пару раз в секунду, а не на каждом кадре: гирлянда висит на всех страницах и не должна нагружать устройство. */
+.trim[data-kind='lights'] svg { width: 13px; height: 15px; filter: drop-shadow(0 0 5px var(--c)); animation: trim-blink 2.4s steps(1, end) var(--b) infinite; }
 /* Сосульки растут прямо из шапки и не качаются. */
 .trim[data-kind='stiff'] i { animation: none; }
 .trim[data-kind='stiff'] i::before { display: none; }
 .trim[data-kind='stiff'] svg { width: 13px; height: 27px; transform: scaleY(var(--s)); transform-origin: 50% 0; opacity: 0.92; }
 @keyframes trim-swing { from { transform: rotate(-8deg); } to { transform: rotate(8deg); } }
-@keyframes trim-blink { 50% { opacity: 0.4; } }
+@keyframes trim-blink { 0%, 100% { opacity: 1; } 66.6% { opacity: 0.38; } }
 @media (max-width: 860px) {
   .trim { left: 20px; right: 20px; }
   .trim i:nth-child(even) { display: none; }

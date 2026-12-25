@@ -11,7 +11,7 @@ import { useI18n } from '../app'
 import { BookingForm } from '../BookingForm'
 import { AddButton, Badges } from '../DishCard'
 import { Photo } from '../Photo'
-import { Icon, Parallax, ramp, Reveal, RevealTitle, Tilt, useScrub, type IconName } from '../ui'
+import { Icon, Parallax, ramp, Reveal, RevealTitle, Tilt, useRest, useScrub, type IconName } from '../ui'
 
 /* ---------- бегущая строка ---------- */
 
@@ -24,8 +24,10 @@ export function Marquee() {
       ))}
     </ul>
   )
+  const box = useRef<HTMLDivElement>(null)
+  useRest(box)
   return (
-    <div className="marquee">
+    <div className="marquee" ref={box}>
       <div className="marquee__track">
         {row(false)}
         {row(true)}
