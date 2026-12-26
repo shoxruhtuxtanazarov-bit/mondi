@@ -206,7 +206,7 @@ export function Office({ langs, onLogout, onOrders, opened, onCloseOrder }: Prop
             </Button>
           </Flex>
           {!offline && <LiveLost />}
-          <IntakeBanner intake={intake} />
+          <IntakeBanner intake={intake} onOpen={() => setIntakeOpen(true)} />
           {offline && (
             <HStack role="alert" mb="4" p="3.5" gap="3" rounded="l2" bg="red.600" color="white" fontWeight="600" animation="rise .3s"><WifiOff size={20} /> {orders ? t.offline : offline}</HStack>
           )}

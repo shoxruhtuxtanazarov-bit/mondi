@@ -1,12 +1,12 @@
 'use client'
 
 import { useEffect, useId, useState } from 'react'
-import { api, ApiError, errorText } from '@/lib/api'
+import { api, ApiError, errorText, rows } from '@/lib/api'
 import { useI18n } from './app'
 import { loadCustomer } from './fields'
 import { Modal } from './Modal'
 import { getSession } from './session'
-import { Icon } from './ui'
+import { Icon, Segmented } from './ui'
 
 const KEY = 'mondi-reviewed'
 const COMMENT_MAX = 255
@@ -55,8 +55,9 @@ function Stars({ value, onChange, label, of, words }: { value: number; onChange:
 /**
  * Оценка и отзыв о кафе. Отзыв не привязан к заказу и на сайте не показывается — его читает только кафе в панели.
  * orderId нужен лишь затем, чтобы не просить оценку за один заказ дважды.
+ * waiter — оценка не кафе, а официанта: её гость ставит по QR-коду со стола.
  */
-export function ReviewForm({ orderId, askName = false, onDone }: { orderId?: number; askName?: boolean; onDone?: () => void }) {
+export function ReviewForm({ orderId, askName = false, onDone, waiter }: { orderId?: number; askName?: boolean; onDone?: () => void; waiter?: number }) {
   const { t, lang } = useI18n()
   const [rating, setRating] = useState(0)
   const [comment, setComment] = useState('')
@@ -78,7 +79,7 @@ export function ReviewForm({ orderId, askName = false, onDone }: { orderId?: num
     const who = (known || name).trim()
     try {
       // Сервер ждёт поле comment всегда: гость ничего не написал — уходит пустая строка.
-      await api('/comments', { method: 'POST', body: { target_type: 'restaurant', rating, comment: comment.trim(), ...(who ? { full_name: who } : {}) } })
+      await api('/comments', { method: 'POST', body: { ...(waiter ? { target_type: 'employee', target_id: waiter } : { target_type: 'restaurant' }), rating, comment: comment.trim(), ...(who ? { full_name: who } : {}) } })
       if (orderId) remember(orderId)
       setSent(true)
       onDone?.()
@@ -165,5 +166,76 @@ export function ReviewLink() {
         </Modal>
       )}
     </>
+  )
+}
+
+type Waiter = { id: number; full_name?: string | null }
+
+/**
+ * Страница отзыва, на которую ведёт QR-код со стола: гость оценивает кафе или официанта.
+ * В коде официанта его номер стоит в адресе (?w=24) — тогда официант уже выбран.
+ */
+export function ReviewPage() {
+  const { t } = useI18n()
+  const [waiters, setWaiters] = useState<Waiter[] | null>(null)
+  const [about, setAbout] = useState<'cafe' | 'waiter'>('cafe')
+  const [picked, setPicked] = useState(0)
+  // Официант пришёл из QR-кода: список не показываем, пока гость сам не попросит другого.
+  const [fixed, setFixed] = useState(false)
+  const [done, setDone] = useState(false)
+  const [round, setRound] = useState(0)
+  useEffect(() => {
+    const w = Number(new URLSearchParams(window.location.search).get('w'))
+    if (Number.isInteger(w) && w > 0) {
+      setAbout('waiter')
+      setPicked(w)
+      setFixed(true)
+    }
+    api('/employee')
+      .then((list) => setWaiters(rows<Waiter>(list).filter((x) => x && Number.isInteger(x.id) && String(x.full_name ?? '').trim())))
+      .catch(() => setWaiters([]))
+  }, [])
+
+  const who = waiters?.find((x) => x.id === picked)
+  // Официанта из кода уже нет в списке (уволен, удалён) — предлагаем выбрать из тех, кто есть.
+  const choosing = about === 'waiter' && waiters !== null && (!fixed || !who)
+  const ready = about === 'cafe' || Boolean(who)
+  const again = () => {
+    setDone(false)
+    setRound((n) => n + 1)
+  }
+  return (
+    <section className="step rate rate--modal review-page" data-review-page={about}>
+      <div className="rate__head">
+        <h1>{about === 'waiter' ? t.review.titleWaiter : t.review.title}</h1>
+        <p>{about === 'waiter' ? t.review.textWaiter : t.review.textSite}</p>
+      </div>
+      {!done && (waiters?.length ?? 0) > 0 && (
+        <Segmented name="about" value={about} onChange={(key) => (setAbout(key), setFixed(false))} options={[{ key: 'cafe', label: t.review.aboutCafe }, { key: 'waiter', label: t.review.aboutWaiter }]} />
+      )}
+      {!done && about === 'waiter' && fixed && who && (
+        <p className="review-page__who" data-waiter={who.id}>
+          <span>{t.review.waiterIs}</span> <b>{who.full_name}</b>
+          <button type="button" className="link" onClick={() => setFixed(false)}>{t.review.otherWaiter}</button>
+        </p>
+      )}
+      {!done && choosing && (
+        <div className="field">
+          <span className="field__label">{t.review.pickWaiter}</span>
+          {waiters!.length ? (
+            <div className="chips" role="group" aria-label={t.review.pickWaiter}>
+              {waiters!.map((x) => (
+                <button key={x.id} type="button" className={`chip ${picked === x.id ? 'is-active' : ''}`} aria-pressed={picked === x.id} onClick={() => setPicked(x.id)}>{x.full_name}</button>
+              ))}
+            </div>
+          ) : (
+            <p className="rate__lead">{t.review.noWaiters}</p>
+          )}
+        </div>
+      )}
+      {about === 'waiter' && waiters === null && <p className="rate__lead" aria-busy="true">…</p>}
+      {ready && <ReviewForm key={`${about}-${picked}-${round}`} askName waiter={about === 'waiter' ? picked : undefined} onDone={() => setDone(true)} />}
+      {done && <button type="button" className="btn btn--quiet" onClick={again} data-review-again>{t.review.again}</button>}
+    </section>
   )
 }

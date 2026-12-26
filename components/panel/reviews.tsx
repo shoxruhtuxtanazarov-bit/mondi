@@ -2,10 +2,11 @@
 
 import { useState } from 'react'
 import { Avatar, Box, Button, Flex, Grid, HStack, IconButton, Input, Stack, Text } from '@chakra-ui/react'
-import { MessageSquareOff, MessagesSquare, Pencil, Phone, Star, Store, Trash2, UserPlus, UserRound, UserX } from 'lucide-react'
+import { MessageSquareOff, MessagesSquare, Pencil, Phone, QrCode, Star, Store, Trash2, UserPlus, UserRound, UserX } from 'lucide-react'
 import { errorText, formatMoment, rows } from '@/lib/api'
 import { phoneDigits } from '@/lib/format'
 import { cafeDay, prettyPhone, telHref, useLoad, usePanel } from './core'
+import { QrDialog } from './qr'
 import { Await, Card, Confirm, Empty, Failure, Labeled, Modal, PhoneField, Seg, Stars } from './ui'
 
 type Span = 'day' | 'week' | 'month' | 'year' | 'all'
@@ -39,12 +40,15 @@ export function Reviews() {
   const [cafeSpan, setCafeSpan] = useState<Span>('month')
   const [waiterSpan, setWaiterSpan] = useState<Span>('all')
   const span = tab === 'cafe' ? cafeSpan : waiterSpan
+  const [qr, setQr] = useState(false)
   return (
     <Stack gap="4" data-reviews={tab}>
       <Flex gap="3" wrap="wrap" align="center">
         <Seg label={t.reviews.view} value={tab} onChange={setTab} items={[{ value: 'cafe', label: t.reviews.tabs.cafe, icon: Store }, { value: 'waiters', label: t.reviews.tabs.waiters, icon: UserRound }]} />
         <Seg size="sm" label={t.reviews.period} value={span} onChange={tab === 'cafe' ? setCafeSpan : setWaiterSpan} items={SPANS.map((s) => ({ value: s, label: t.reviews.spans[s] }))} />
+        <Button ml="auto" variant="outline" bg="white" rounded="full" data-qr-open onClick={() => setQr(true)}><QrCode /> {t.qr.open}</Button>
       </Flex>
+      {qr && <QrDialog onClose={() => setQr(false)} />}
       {tab === 'cafe' ? <Cafe span={cafeSpan} /> : <Waiters span={waiterSpan} />}
     </Stack>
   )

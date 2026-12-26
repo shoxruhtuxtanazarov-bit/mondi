@@ -18,6 +18,9 @@ const nextConfig: NextConfig = {
       { source: '/menu', destination: '/ru/menu', permanent: false },
       { source: '/:lang(ru|uz)/orders', destination: '/:lang/profile', permanent: true },
       { source: '/booking', destination: '/ru/booking', permanent: false },
+      // Адрес из QR-кода для отзывов: язык выбирается по телефону гостя, номер официанта (?w=) сохраняется.
+      { source: '/review', has: [{ type: 'header', key: 'accept-language', value: '(uz.*)' }], destination: '/uz/review', permanent: false },
+      { source: '/review', destination: '/ru/review', permanent: false },
     ]
   },
 

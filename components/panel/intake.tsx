@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Box, Button, Center, Flex, HStack, Input, Stack, Text } from '@chakra-ui/react'
+import { Box, Button, Center, chakra, Flex, HStack, Input, Stack, Text } from '@chakra-ui/react'
 import { Armchair, Bike, CalendarDays, CirclePause, CirclePlay, Power, ShoppingBag, type LucideIcon } from 'lucide-react'
 import { errorText, formatMoment } from '@/lib/api'
 import { SERVICES, type Service } from '@/components/ordering'
@@ -74,43 +74,57 @@ function ClosedLine({ s }: { s: ServiceState }) {
   return <>{parts.join('. ')}</>
 }
 
-/** Кнопка в шапке панели: видна из любого раздела, краснеет, когда что-то остановлено. */
+/** Кнопка в шапке панели: видна из любого раздела. Когда что-то остановлено, на ней красный счётчик. */
 export function IntakeButton({ intake, onOpen }: { intake: Intake; onOpen: () => void }) {
   const { t } = usePanel()
   if (!intake.state) return null
   const n = intake.closed.length
   return (
-    <Button data-intake-open variant={n ? 'solid' : 'outline'} colorPalette={n ? 'red' : undefined} bg={n ? undefined : 'white'} color={n ? undefined : 'gray.600'} rounded="full" px={{ base: n ? '3' : '0', md: '4' }} minW="10" aria-label={t.intake.title} title={t.intake.title} onClick={onOpen}>
+    <Button data-intake-open variant="outline" bg="white" color={n ? 'red.700' : 'gray.600'} borderColor={n ? 'red.300' : undefined} rounded="full" px={{ base: n ? '3' : '0', md: '4' }} minW="10" aria-label={t.intake.title} title={t.intake.title} onClick={onOpen}>
       <Power /> <Text hideBelow="md" fontWeight="500">{t.intake.short}</Text>
-      {n > 0 && <Center as="b" minW="5" h="5" px="1.5" rounded="full" bg="white" color="red.700" fontSize="xs">{n}</Center>}
+      {n > 0 && <Center as="b" minW="5" h="5" px="1.5" rounded="full" bg="red.600" color="white" fontSize="xs">{n}</Center>}
     </Button>
   )
 }
 
-/** Постоянное напоминание над разделом, пока хоть одна услуга остановлена: чтобы не забыли открыть. */
-export function IntakeBanner({ intake }: { intake: Intake }) {
-  const { t, say } = usePanel()
-  const [busy, setBusy] = useState<Service | null>(null)
+/**
+ * Постоянное напоминание над разделом, пока хоть одна услуга остановлена: чтобы не забыли открыть.
+ * Одна узкая строка: место на экране нужно заказам. Кто и когда остановил — в подсказке и в окне «Приём».
+ * На телефоне услуги идут одной строкой текста: нажатие на неё открывает окно «Приём».
+ */
+export function IntakeBanner({ intake, onOpen }: { intake: Intake; onOpen: () => void }) {
+  const { t, lang, say } = usePanel()
+  const [busy, setBusy] = useState('')
   if (!intake.state || !intake.closed.length) return null
-  const open = async (key: Service) => {
-    setBusy(key)
-    const failure = await intake.change({ [key]: { is_open: true } })
-    setBusy(null)
+  const open = async (keys: Service[], mark: string) => {
+    setBusy(mark)
+    const failure = await intake.change(Object.fromEntries(keys.map((key) => [key, { is_open: true }])))
+    setBusy('')
     say(failure || t.intake.started, Boolean(failure))
   }
   return (
-    <Stack role="alert" data-intake-banner gap="1.5" mb="4" p="2" rounded="l2" bg="red.600" color="white">
-      {intake.closed.map((key) => (
-        <Flex key={key} data-closed={key} align="center" gap="3" rowGap="1" wrap="wrap" pl="2">
-          <CirclePause size={20} />
-          <Box flex="1" minW="180px">
-            <Text fontWeight="700" lineHeight="1.3">{t.intake.stoppedBanner(t.intake.names[key])}</Text>
-            <Text fontSize="sm" color="red.100" lineHeight="1.3"><ClosedLine s={intake.state![key]} /></Text>
-          </Box>
-          <Button size="sm" bg="white" color="red.700" _hover={{ bg: 'red.50' }} loading={busy === key} onClick={() => void open(key)}><CirclePlay /> {t.intake.start}</Button>
-        </Flex>
-      ))}
-    </Stack>
+    <Flex role="alert" data-intake-banner align="center" gap="2" rowGap="1.5" wrap="wrap" mb="4" pl="3" pr="1.5" py="1.5" rounded="l2" bg="red.50" borderWidth="1px" borderColor="red.300" color="red.900">
+      <HStack gap="1.5" flex="none" fontWeight="700" hideBelow="md"><CirclePause size={18} /> {t.intake.stoppedShort}</HStack>
+      <chakra.button type="button" hideFrom="md" flex="1" minW="0" display="flex" alignItems="center" gap="2" textAlign="start" cursor="pointer" data-intake-details onClick={onOpen}>
+        <CirclePause size={18} style={{ flex: 'none' }} />
+        <Text fontSize="sm" lineHeight="1.3" lineClamp={2}>
+          <b>{t.intake.stoppedShort}</b> {intake.closed.map((key) => t.intake.names[key] + (intake.state![key].reopen_at ? ` ${t.intake.until(when(intake.state![key].reopen_at!, lang))}` : '')).join(', ')}
+        </Text>
+      </chakra.button>
+      <Button hideFrom="md" size="xs" h="8" px="3" flex="none" rounded="full" colorPalette="green" loading={busy === 'all'} onClick={() => void open(intake.closed, 'all')}><CirclePlay /> {intake.closed.length > 1 ? t.intake.startAll : t.intake.start}</Button>
+      {intake.closed.map((key) => {
+        const s = intake.state![key]
+        const details = [s.updated_by && s.updated_at ? t.intake.by(s.updated_by.name, when(s.updated_at, lang)) : '', s.reopen_at ? t.intake.reopen(when(s.reopen_at, lang)) : t.intake.manual].filter(Boolean).join('. ')
+        return (
+          <HStack key={key} hideBelow="md" data-closed={key} title={details} gap="1.5" h="8" pl="3" pr="0.5" rounded="full" bg="white" borderWidth="1px" borderColor="red.200" fontSize="sm">
+            <Text fontWeight="700">{t.intake.names[key]}</Text>
+            {s.reopen_at && <Text color="gray.600" fontVariantNumeric="tabular-nums">{t.intake.until(when(s.reopen_at, lang))}</Text>}
+            <Button size="xs" h="6" px="2.5" rounded="full" variant="subtle" colorPalette="green" loading={busy === key} aria-label={`${t.intake.start}: ${t.intake.names[key]}`} onClick={() => void open([key], key)}><CirclePlay /> {t.intake.start}</Button>
+          </HStack>
+        )
+      })}
+      {intake.closed.length > 1 && <Button hideBelow="md" size="xs" h="7" ml="auto" rounded="full" colorPalette="green" data-open-all loading={busy === 'all'} onClick={() => void open(intake.closed, 'all')}><CirclePlay /> {t.intake.startAll}</Button>}
+    </Flex>
   )
 }
 
