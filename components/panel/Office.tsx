@@ -4,7 +4,7 @@ import { Activity, useCallback, useEffect, useMemo, useState, type ReactNode } f
 import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
 import { Avatar, Box, Button, Center, Drawer, Flex, Grid, Heading, HStack, IconButton, Kbd, Portal, Stack, Text } from '@chakra-ui/react'
-import { Archive as ArchiveIcon, CalendarDays, ChartColumn, ClipboardList, Ellipsis, IdCard, LayoutGrid, LogOut, Search, Sparkles, Star, Users as UsersIcon, UtensilsCrossed, WifiOff, type LucideIcon } from 'lucide-react'
+import { Archive as ArchiveIcon, CalendarDays, ChartColumn, ClipboardList, Ellipsis, Eye, IdCard, LayoutGrid, LogOut, Search, Sparkles, Star, Users as UsersIcon, UtensilsCrossed, WifiOff, type LucideIcon } from 'lucide-react'
 import { motion, MotionConfig } from 'motion/react'
 import { errorText, pages, query, rows } from '@/lib/api'
 import { bySort, cafeDay, FIRST, goTo, usePanel, useTicker, warm, type Role, type StaffOrder } from './core'
@@ -14,10 +14,10 @@ import { Board, OrderDialog } from './orders'
 import { Palette } from './Palette'
 import { Await, ROLE_TONE } from './ui'
 
-export type Section = 'orders' | 'archive' | 'bookings' | 'customers' | 'menu' | 'halls' | 'theme' | 'stats' | 'reviews' | 'users'
-const ADMIN: Section[] = ['orders', 'archive', 'bookings', 'customers', 'menu', 'halls', 'theme', 'stats', 'reviews', 'users']
+export type Section = 'orders' | 'archive' | 'bookings' | 'customers' | 'menu' | 'halls' | 'theme' | 'stats' | 'visits' | 'reviews' | 'users'
+const ADMIN: Section[] = ['orders', 'archive', 'bookings', 'customers', 'menu', 'halls', 'theme', 'stats', 'visits', 'reviews', 'users']
 export const ACCESS: Record<Role, Section[]> = { SUPER_ADMIN: ADMIN, ADMIN, OPERATOR: ['orders', 'archive', 'bookings', 'customers'], COURIER: [] }
-export const SECTION_ICON: Record<Section, LucideIcon> = { orders: ClipboardList, archive: ArchiveIcon, bookings: CalendarDays, customers: UsersIcon, menu: UtensilsCrossed, halls: LayoutGrid, theme: Sparkles, stats: ChartColumn, reviews: Star, users: IdCard }
+export const SECTION_ICON: Record<Section, LucideIcon> = { orders: ClipboardList, archive: ArchiveIcon, bookings: CalendarDays, customers: UsersIcon, menu: UtensilsCrossed, halls: LayoutGrid, theme: Sparkles, stats: ChartColumn, visits: Eye, reviews: Star, users: IdCard }
 export const sectionHref = (key: Section) => (key === 'orders' ? '/panel' : `/panel/${key}`)
 
 // Доска заказов появляется сразу, код остальных разделов догружается следом (см. ready).
@@ -31,6 +31,7 @@ const VIEWS: Record<Section, React.ComponentType> = {
   halls: dynamic(() => import('./halls').then((m) => m.Halls), { ssr: false, loading }),
   theme: dynamic(() => import('./decor').then((m) => m.Decor), { ssr: false, loading }),
   stats: dynamic(() => import('./stats').then((m) => m.Stats), { ssr: false, loading }),
+  visits: dynamic(() => import('./visits').then((m) => m.Visits), { ssr: false, loading }),
   reviews: dynamic(() => import('./reviews').then((m) => m.Reviews), { ssr: false, loading }),
   users: dynamic(() => import('./users').then((m) => m.Users), { ssr: false, loading }),
 }
@@ -88,7 +89,7 @@ export function Office({ langs, onLogout, onOrders, opened, onCloseOrder }: Prop
         warm('menu', rows(dishes))
         warm('category', rows<{ id: number; sort?: number | null }>(categories).sort(bySort))
       } else if (key === 'users') warm('users', rows(await call('/admin')))
-      else if (key === 'halls' || key === 'theme' || key === 'reviews') return
+      else if (key === 'halls' || key === 'theme' || key === 'reviews' || key === 'visits') return
       else if (key !== 'orders') warm(FIRST[key](), await call(FIRST[key]()))
     }
     void (async () => {

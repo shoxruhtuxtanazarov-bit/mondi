@@ -2,14 +2,13 @@
 
 import { useEffect, useRef } from 'react'
 import Link from 'next/link'
-import { formatPrice } from '@/lib/format'
 import { plural } from '@/lib/i18n'
 import { GROUP_ICONS, PERK_ICONS } from '@/lib/icons'
 import type { Dish, GroupKey, Img } from '@/lib/menu'
 import { mapLinks, site } from '@/lib/site'
 import { useI18n } from '../app'
 import { BookingForm } from '../BookingForm'
-import { AddButton, Badges } from '../DishCard'
+import { AddButton, Badges, Price, useDishView } from '../DishCard'
 import { Photo } from '../Photo'
 import { Icon, Parallax, ramp, Reveal, RevealTitle, Tilt, useRest, useScrub, type IconName } from '../ui'
 
@@ -85,21 +84,24 @@ export function Groups({ groups }: { groups: GroupCard[] }) {
 /* ---------- карусель с объёмом ---------- */
 
 function PickCard({ dish }: { dish: Dish }) {
-  const { t } = useI18n()
   const photo = useRef<HTMLDivElement>(null)
+  const { show, view } = useDishView(dish)
   return (
     <div className="pick">
       <div className="pick__photo" ref={photo}>
         <Photo img={dish.img} alt={dish.name} sizes="(max-width: 860px) 170px, 320px" />
         <Badges dish={dish} />
       </div>
-      <h3>{dish.name}</h3>
+      <h3>
+        <button type="button" className="dish__open" onClick={show}>
+          {dish.name}
+        </button>
+      </h3>
       <div className="pick__foot">
-        <span className="price">
-          {formatPrice(dish.price)} <small>{t.currency}</small>
-        </span>
+        <Price dish={dish} />
         <AddButton dish={dish} from={photo} label />
       </div>
+      {view}
     </div>
   )
 }

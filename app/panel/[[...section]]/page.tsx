@@ -1,4 +1,4 @@
-const SECTIONS = ['archive', 'bookings', 'customers', 'menu', 'halls', 'theme', 'stats', 'reviews', 'users']
+const SECTIONS = ['archive', 'bookings', 'customers', 'menu', 'halls', 'theme', 'stats', 'visits', 'reviews', 'users']
 
 export const generateStaticParams = () => [{ section: [] as string[] }, ...SECTIONS.map((key) => ({ section: [key] }))]
 

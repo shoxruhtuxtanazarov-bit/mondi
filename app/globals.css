@@ -275,6 +275,10 @@ a:hover > .text-link svg, .text-link:hover svg { transform: translateX(5px); }
 .pick__foot { margin-top: auto; padding: 0 4px 4px 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .price { font-weight: 600; font-size: 1.1rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .price small { font-weight: 400; font-size: 0.8em; color: var(--ink-soft); }
+/* Скидка: прежняя цена зачёркнута, мельче и серая, стоит над новой — так карточка не раздвигается. */
+.price:has(del) { display: inline-flex; flex-direction: column; line-height: 1.15; }
+.price del { font-weight: 400; font-size: 0.8em; color: var(--ink-soft); text-decoration-thickness: 1px; }
+.price:has(del) > span { color: #b3261e; }
 .badges { position: absolute; top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
 .badge { padding: 4px 11px; border-radius: 999px; background: #fff; color: var(--teal-deep); font-size: 0.79rem; font-weight: 600; }
 .badge--warm { background: var(--warm); color: #4a2203; }
@@ -534,6 +538,16 @@ textarea.input { resize: vertical; line-height: 1.45; }
 .dish__photo img { transition: transform 0.9s var(--ease); }
 .dish__body { flex: 1; display: flex; flex-direction: column; padding: 14px 4px 4px 8px; }
 .dish h3 { font-size: 1.04rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.dish__photo { cursor: pointer; }
+.dish__open { all: unset; cursor: pointer; display: block; width: 100%; }
+.dish__open:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; border-radius: 6px; }
+.dish-view { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 22px; align-items: start; }
+.dish-view__photo { position: relative; aspect-ratio: 1; border-radius: 20px; overflow: hidden; }
+.dish-view__body { display: flex; flex-direction: column; gap: 18px; min-height: 100%; }
+.dish-view__body p { color: var(--ink-soft); line-height: 1.55; white-space: pre-line; }
+.dish-view__foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dish-view__foot .price { font-size: 1.45rem; }
+@media (max-width: 700px) { .dish-view { grid-template-columns: minmax(0, 1fr); } }
 .dish__body p { font-size: 0.9rem; color: var(--ink-soft); margin-top: 4px; }
 .dish__foot { margin-top: auto; padding-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 @media (hover: hover) {

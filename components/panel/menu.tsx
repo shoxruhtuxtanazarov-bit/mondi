@@ -9,7 +9,7 @@ import { bySort, photoUrl, useLoad, useOrderFromUrl, usePanel } from './core'
 import { Await, Card, Confirm, Empty, Failure, Labeled, Modal, MoneyField, Pick, SearchField, Seg } from './ui'
 
 type Category = { id: number; name: string; image?: string | null; sort?: number | null; is_archived?: boolean | null }
-type Dish = { id: number; name: string; price: string | number; discount?: string | number | null; description?: string | null; image?: string | null; sort?: number | null; type?: boolean | null; new?: boolean | null; is_available?: boolean; is_archived?: boolean | null; category_id?: number | null; category?: Category | null }
+type Dish = { id: number; name: string; price: string | number; discount?: string | number | null; final_price?: number | null; description?: string | null; image?: string | null; sort?: number | null; type?: boolean | null; new?: boolean | null; is_available?: boolean; is_archived?: boolean | null; category_id?: number | null; category?: Category | null }
 type Editing = { kind: 'dish'; item: Dish | null } | { kind: 'category'; item: Category | null } | null
 type Removing = { kind: 'dish'; item: Dish } | { kind: 'category'; item: Category } | null
 type Archive = { categories: Category[]; menu: Dish[] }
@@ -258,7 +258,11 @@ function DishRow({ dish: d, busy, onToggle, onEdit }: { dish: Dish; busy: boolea
           <chakra.button type="button" textAlign="start" fontWeight="700" lineHeight="1.25" cursor="pointer" flex="1" onClick={onEdit} _after={{ content: '""', position: 'absolute', inset: '0' }} aria-label={`${t.editUser}: ${d.name}`}>{d.name}</chakra.button>
           {d.new && <Box color="warm.600" title={t.isNew}><Sparkles size={16} /></Box>}
         </HStack>
-        <Text fontWeight="600" color="gray.600" fontVariantNumeric="tabular-nums">{formatPrice(Number(d.price) || 0)} {t.currency} {Number(d.discount) > 0 && <chakra.b color="red.600">−{Number(d.discount)}%</chakra.b>}</Text>
+        <Text fontWeight="600" color="gray.600" fontVariantNumeric="tabular-nums" data-dish-price>
+          {formatPrice(paid(d))} {t.currency}{' '}
+          {paid(d) < (Number(d.price) || 0) && <chakra.del color="gray.500" fontWeight="400" fontSize="sm">{formatPrice(Number(d.price) || 0)}</chakra.del>}{' '}
+          {Number(d.discount) > 0 && <chakra.b color="red.600">−{Number(d.discount)}%</chakra.b>}
+        </Text>
         <HStack mt="auto" pt="1.5" position="relative" zIndex="1" w="fit-content">
           <Switch.Root checked={on} disabled={busy} onCheckedChange={onToggle} colorPalette="green" aria-label={`${d.name}: ${on ? t.available : t.soldOut}`}>
             <Switch.HiddenInput />
@@ -384,6 +388,11 @@ function useSave(path: string, item: { id: number; image?: string | null } | nul
   return { busy, failure, save }
 }
 
+/** Цена со скидкой так, как её считает backend: вниз до 100 сум (ТЗ, B7). */
+const withDiscount = (price: number, discount: number) => Math.floor((price * (100 - discount)) / 100 / 100) * 100
+/** Сколько платит гость. После сохранения берём число backend, для старого сервера считаем сами. */
+const paid = (d: Dish) => d.final_price ?? (Number(d.discount) > 0 ? withDiscount(Number(d.price) || 0, Number(d.discount)) : Number(d.price) || 0)
+
 function DishDialog({ dish, categories, dishes, category, onClose, onDone, onRemove, onArchive }: { dish: Dish | null; categories: Category[]; dishes: Dish[]; category: string; onClose: () => void; onDone: () => void; onRemove: (d: Dish) => void; onArchive: (d: Dish) => void }) {
   // Вопрос об удалении или архиве задаём, когда это окно совсем закрылось: открытый поверх закрылся бы вместе с ним.
   const removing = useRef(false)
@@ -446,6 +455,7 @@ function DishDialog({ dish, categories, dishes, category, onClose, onDone, onRem
               </Labeled>
               <Labeled label={t.discount} flex="1"><Input size="lg" inputMode="numeric" placeholder="0" value={discount} onChange={(e) => setDiscount(e.target.value.replace(/\D/g, '').replace(/^0+/, '').slice(0, 2))} /></Labeled>
             </HStack>
+            {Number(discount) > 0 && Number(price) > 0 && <Text mt="-2" fontWeight="600" color="green.700" fontVariantNumeric="tabular-nums" data-guest-pays>{t.guestPays(formatPrice(withDiscount(Number(price), Number(discount))))}</Text>}
           </Stack>
         </Grid>
         <Labeled label={t.description}><Textarea rows={2} autoresize value={description} maxLength={500} onChange={(e) => setDescription(e.target.value)} /></Labeled>

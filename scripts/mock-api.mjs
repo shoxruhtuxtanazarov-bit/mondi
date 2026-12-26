@@ -30,6 +30,16 @@ const CAFE = { lat: 40.4897, lng: 68.7842 }
 const snapshot = JSON.parse(readFileSync(new URL('../data/menu-snapshot.json', import.meta.url), 'utf8'))
 const menu = snapshot.flatMap((c) => c.records.map((r) => ({ ...r, is_available: true, category_id: c.id, category: { id: c.id, name: c.name, sort: c.sort } })))
 menu[1].is_available = false
+// Скидка (ТЗ, A10): backend сам считает цену со скидкой и округляет вниз до 100 сум; заказ считается по ней же.
+menu[0].discount = '20'
+menu[5].discount = '15'
+const finalPrice = (d) => {
+  const price = Number(d.price)
+  if (!Number.isFinite(price) || price <= 0) return null
+  const k = Number(d.discount) || 0
+  return k > 0 ? Math.floor((price * (100 - k)) / 100 / 100) * 100 : price
+}
+const dishView = (d) => ({ ...d, final_price: finalPrice(d) })
 const categories = snapshot.map(({ id, name, sort, image }) => ({ id, name, sort, image }))
 const photos = new Map() // имя → { type, data }
 const asBool = (v) => v === true || v === 'true'
@@ -37,6 +47,10 @@ function dishFields(body) {
   const b = { ...dto(body, ['name', 'sort', 'image', 'price', 'discount', 'description', 'category_id', 'type', 'new', 'is_available', 'is_archived']) }
   for (const key of ['type', 'new', 'is_available', 'is_archived']) if (key in b) b[key] = asBool(b[key])
   if ('sort' in b) b.sort = Number(b.sort)
+  if ('discount' in b) {
+    b.discount = String(b.discount ?? '').trim()
+    if (b.discount !== '' && !/^\d{1,2}$/.test(b.discount)) fail(400, ['discount: 0 dan 99 gacha butun son'])
+  }
   if ('category_id' in b) {
     b.category_id = Number(b.category_id)
     const c = categories.find((x) => x.id === b.category_id) ?? fail(400, 'Turkum topilmadi')
@@ -106,6 +120,8 @@ class Fail extends Error {
   }
 }
 const fail = (...args) => { throw new Fail(...args) }
+/** Ответ не в JSON: пустой 204 или файл. */
+class Raw { constructor(status, headers = {}, data = '') { Object.assign(this, { status, headers, data }) } }
 
 // Как ValidationPipe на backend: лишнее поле — сразу 400.
 function dto(body, allowed) {
@@ -215,7 +231,8 @@ function lines(items) {
     const dish = menu.find((m) => m.id === row.menu_id && onSale(m)) ?? fail(400, 'Taom topilmadi')
     if (!dish.is_available) fail(400, `«${dish.name}» hozircha yo‘q`)
     if (!Number.isInteger(row.quantity) || row.quantity < 1 || row.quantity > 50) fail(400, ['quantity: 1–50'])
-    return { menu_id: dish.id, name: dish.name, price: Number(dish.price), quantity: row.quantity, sum: Number(dish.price) * row.quantity }
+    const price = finalPrice(dish) ?? 0
+    return { menu_id: dish.id, name: dish.name, price, quantity: row.quantity, sum: price * row.quantity }
   })
 }
 function makeOrder(customer, data) {
@@ -452,19 +469,168 @@ function employeeBody(body, isNew) {
   return out
 }
 
+// Дни и периоды отчётов: даты считаются по Ташкенту.
+const addDays = (day, n) => { const d = new Date(`${day}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10) }
+const daysBetween = (from, to) => Math.round((new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86_400_000) + 1
+const cafeHour = (iso) => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Tashkent', hour: '2-digit', hourCycle: 'h23' }).format(new Date(iso)))
+function period(q, fallbackDays) {
+  const today = cafeDate(now())
+  const from = q.get('from') || addDays(today, 1 - fallbackDays)
+  const to = q.get('to') || today
+  if (![from, to].every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d))) || from > to) fail(400, 'Sana noto‘g‘ri')
+  const days = daysBetween(from, to)
+  if (days > 366) fail(400, 'Davr 1 yildan oshmasin')
+  return { from, to, days, list: Array.from({ length: days }, (_, i) => addDays(from, i)), before: { from: addDays(from, -days), to: addDays(from, -1) } }
+}
+const within = (iso, p) => { const d = cafeDate(iso); return d >= p.from && d <= p.to }
+const round1 = (n) => Math.round(n * 10) / 10
+const share = (part, whole) => (whole ? round1((part / whole) * 100) : 0)
+
+// Посещения сайта (ТЗ, A9 и B11). Одна запись — один визит: человек мог прийти несколько раз.
+const visits = new Map() // session_id → { visitor, device, lang, start, last, pages, dishes, carts, checkout, order }
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+function saveVisit(b) {
+  dto(b, ['visitor_id', 'session_id', 'device', 'lang', 'events'])
+  const bad = []
+  if (!UUID.test(b.visitor_id ?? '')) bad.push('visitor_id must be a UUID')
+  if (!UUID.test(b.session_id ?? '')) bad.push('session_id must be a UUID')
+  if (!['mobile', 'tablet', 'desktop'].includes(b.device)) bad.push('device: mobile, tablet, desktop')
+  if (!['uz', 'ru'].includes(b.lang)) bad.push('lang: uz, ru')
+  if (!Array.isArray(b.events) || b.events.length < 1 || b.events.length > 20) bad.push('events: 1–20 ta')
+  if (bad.length) fail(400, bad)
+  for (const e of b.events) {
+    dto(e, ['type', 'menu_id'])
+    if (!['page', 'dish', 'cart', 'checkout', 'order'].includes(e.type)) fail(400, ['type: page, dish, cart, checkout, order'])
+    if ((e.type === 'dish' || e.type === 'cart') !== Number.isInteger(e.menu_id)) fail(400, [`menu_id: ${e.type}`])
+  }
+  let v = visits.get(b.session_id)
+  if (!v) visits.set(b.session_id, (v = { visitor: b.visitor_id, device: b.device, lang: b.lang, start: now(), last: now(), pages: 0, dishes: new Set(), carts: new Set(), checkout: false, order: false }))
+  v.last = now()
+  for (const e of b.events) {
+    if (e.type === 'page') v.pages += 1
+    else if (e.type === 'dish') v.dishes.add(e.menu_id)
+    else if (e.type === 'cart') v.carts.add(e.menu_id)
+    else v[e.type] = true
+  }
+}
+function visitStats(q) {
+  const p = period(q, 30)
+  const all = [...visits.values()]
+  const sum = (range) => {
+    const list = all.filter((v) => within(v.start, range))
+    const people = new Set(list.map((v) => v.visitor))
+    const ordered = list.filter((v) => v.order).length
+    return { list, people, summary: { visitors: people.size, sessions: list.length, page_views: list.reduce((n, v) => n + v.pages, 0), order_sessions: ordered, conversion_percent: share(ordered, list.length) } }
+  }
+  const cur = sum(p)
+  const old = new Set(all.filter((v) => cafeDate(v.start) < p.from).map((v) => v.visitor))
+  const step = (name, test) => { const n = cur.list.filter(test).length; return { step: name, sessions: n, percent: share(n, cur.list.length) } }
+  const seen = new Map()
+  for (const v of cur.list) {
+    for (const idOf of v.dishes) { const row = seen.get(idOf) ?? seen.set(idOf, { views: 0, carts: 0, both: 0 }).get(idOf); row.views += 1; if (v.carts.has(idOf)) row.both += 1 }
+    for (const idOf of v.carts) (seen.get(idOf) ?? seen.set(idOf, { views: 0, carts: 0, both: 0 }).get(idOf)).carts += 1
+  }
+  return {
+    online_now: all.filter((v) => Date.now() - new Date(v.last) < 5 * 60_000).length,
+    summary: { ...cur.summary, returning_visitors: [...cur.people].filter((x) => old.has(x)).length },
+    previous: sum(p.before).summary,
+    funnel: [step('visit', () => true), step('dish', (v) => v.dishes.size > 0), step('cart', (v) => v.carts.size > 0), step('checkout', (v) => v.checkout), step('order', (v) => v.order)],
+    daily: p.list.map((date) => { const day = cur.list.filter((v) => cafeDate(v.start) === date); return { date, visitors: new Set(day.map((v) => v.visitor)).size, sessions: day.length, order_sessions: day.filter((v) => v.order).length } }),
+    hours: Array.from({ length: 24 }, (_, hour) => ({ hour, sessions: cur.list.filter((v) => cafeHour(v.start) === hour).length })),
+    dishes: [...seen].map(([menu_id, r]) => ({ menu_id, name: menu.find((d) => d.id === menu_id)?.name ?? `#${menu_id}`, views: r.views, carts: r.carts, cart_percent: share(r.both, r.views), attention: r.views >= 20 && share(r.both, r.views) < 5 }))
+      .sort((a, b) => b.views - a.views || b.carts - a.carts).slice(0, 50),
+    devices: ['mobile', 'tablet', 'desktop'].map((device) => ({ device, sessions: cur.list.filter((v) => v.device === device).length })),
+    langs: ['uz', 'ru'].map((lang) => ({ lang, sessions: cur.list.filter((v) => v.lang === lang).length })),
+  }
+}
+
+// Расширенный отчёт (ТЗ, B3): сравнение с прошлым периодом, дни, часы, блюда, скорость и гости.
+const STAGES = [['accept', 5], ['prepare', 25], ['courier_wait', 10], ['delivery', 30], ['pickup_wait', null], ['full', null]]
+const stamp = (o, status) => o.history.find((h) => h.status === status)?.createdAt
+function stageMinutes(o) {
+  const at = (status) => (stamp(o, status) ? new Date(stamp(o, status)).getTime() : null)
+  const gap = (a, b) => (a !== null && b !== null && b >= a ? (b - a) / 60_000 : null)
+  const made = new Date(o.createdAt).getTime()
+  const accepted = at('preparing') ?? at('ready')
+  const ship = o.type === 'delivery'
+  return { accept: gap(made, accepted), prepare: gap(at('preparing'), at('ready')), courier_wait: ship ? gap(at('ready'), at('on_the_way')) : null, delivery: ship ? gap(at('on_the_way'), at('delivered')) : null, pickup_wait: o.type === 'pickup' ? gap(at('ready'), at('delivered')) : null, full: gap(made, at('delivered')) }
+}
+function analytics(q) {
+  const p = period(q, 1)
+  const type = q.get('type')
+  if (type && !['delivery', 'pickup', 'dine_in'].includes(type)) fail(400, 'type: delivery, pickup, dine_in')
+  const pool = orders.filter((o) => !type || o.type === type)
+  const sum = (range) => {
+    const list = pool.filter((o) => within(o.createdAt, range))
+    const ok = list.filter((o) => o.status === 'delivered')
+    const revenue = ok.reduce((n, o) => n + o.items_total, 0)
+    return { list, ok, summary: { orders_total: list.length, delivered_count: ok.length, cancelled_count: list.filter((o) => o.status === 'cancelled').length, items_revenue: revenue, average_check: ok.length ? Math.round(revenue / ok.length) : 0 } }
+  }
+  const cur = sum(p)
+  const dishes = new Map()
+  for (const o of cur.ok) for (const x of o.items) {
+    const row = dishes.get(x.menu_id) ?? dishes.set(x.menu_id, { menu_id: x.menu_id, name: x.name, quantity: 0, orders: 0, revenue: 0 }).get(x.menu_id)
+    row.quantity += x.quantity; row.orders += 1; row.revenue += x.sum
+  }
+  const timed = cur.list.filter((o) => !o.scheduled_at).map(stageMinutes)
+  const firstOrder = new Map()
+  for (const o of orders) if (!firstOrder.has(o.customer_id) || o.createdAt < firstOrder.get(o.customer_id)) firstOrder.set(o.customer_id, o.createdAt)
+  const people = [...new Set(cur.list.map((o) => o.customer_id))]
+  const fresh = people.filter((x) => within(firstOrder.get(x), p)).length
+  return {
+    from: new Date(`${p.from}T00:00:00+05:00`).toISOString(), to: new Date(`${addDays(p.to, 1)}T00:00:00+05:00`).toISOString(), type: type || null,
+    summary: cur.summary, previous: sum(p.before).summary,
+    daily: p.list.map((date) => { const day = cur.list.filter((o) => cafeDate(o.createdAt) === date); return { date, orders: day.length, delivered: day.filter((o) => o.status === 'delivered').length, cancelled: day.filter((o) => o.status === 'cancelled').length, items_revenue: day.filter((o) => o.status === 'delivered').reduce((n, o) => n + o.items_total, 0) } }),
+    hours: Array.from({ length: 24 }, (_, hour) => ({ hour, orders: cur.list.filter((o) => cafeHour(o.createdAt) === hour).length })),
+    weekdays: Array.from({ length: 7 }, (_, i) => ({ weekday: i + 1, orders: cur.list.filter((o) => ((new Date(`${cafeDate(o.createdAt)}T00:00:00Z`).getUTCDay() + 6) % 7) === i).length })),
+    top_dishes: [...dishes.values()].sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue).slice(0, 20),
+    speed: STAGES.map(([stage, norm_min]) => {
+      const mins = timed.map((t) => t[stage]).filter((n) => n !== null).sort((a, b) => a - b)
+      const median = mins.length ? (mins.length % 2 ? mins[(mins.length - 1) / 2] : (mins[mins.length / 2 - 1] + mins[mins.length / 2]) / 2) : null
+      return { stage, count: mins.length, median_min: median === null ? null : round1(median), avg_min: mins.length ? round1(mins.reduce((n, x) => n + x, 0) / mins.length) : null, norm_min, late_count: norm_min === null ? 0 : mins.filter((n) => n > norm_min).length }
+    }),
+    customers: { total: people.length, new: fresh, returning: people.length - fresh },
+  }
+}
+// Файл для Excel: в начале знак BOM, иначе Excel портит кириллицу. Имени, телефона и адреса гостя в файле нет.
+function exportCsv(q) {
+  const p = period(q, 1)
+  const kind = q.get('kind')
+  if (!['orders', 'dishes'].includes(kind)) fail(400, 'kind: orders, dishes')
+  const type = q.get('type')
+  const list = orders.filter((o) => within(o.createdAt, p) && (!type || o.type === type))
+  const cell = (v) => (/[";\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v))
+  let rows
+  if (kind === 'orders') {
+    rows = [['Raqam', 'Sana', 'Vaqt', 'Turi', 'Holati', 'To‘lov', 'Taomlar', 'Yetkazish', 'Jami'], ...list.map((o) => [o.id, cafeDate(o.createdAt), hhmm(o.createdAt), o.type, LABEL[o.status], o.payment_method, o.items_total, o.delivery_fee, o.items_total + o.delivery_fee])]
+  } else {
+    const dishes = new Map()
+    for (const o of list.filter((x) => x.status === 'delivered')) for (const x of o.items) {
+      const row = dishes.get(x.menu_id) ?? dishes.set(x.menu_id, [x.name, 0, 0, 0]).get(x.menu_id)
+      row[1] += x.quantity; row[2] += 1; row[3] += x.sum
+    }
+    rows = [['Taom', 'Soni', 'Buyurtmalar', 'Tushum'], ...[...dishes.values()].sort((a, b) => b[1] - a[1])]
+  }
+  return new Raw(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="mondi-${kind}-${p.from}_${p.to}.csv"` }, '\uFEFF' + rows.map((r) => r.map(cell).join(';')).join('\r\n'))
+}
+
 const routes = [
-  ['GET', '/menu', () => menu.filter(onSale)],
+  ['POST', '/visits', (c) => { saveVisit(c.body); return new Raw(204) }],
+  ['GET', '/staff/visits/stats', (c) => { staffOf(c.req, ...ADMINS); return visitStats(c.q) }],
+  ['GET', '/staff/orders/analytics', (c) => { staffOf(c.req, ...ADMINS); return analytics(c.q) }],
+  ['GET', '/staff/orders/export', (c) => { staffOf(c.req, ...ADMINS); return exportCsv(c.q) }],
+  ['GET', '/menu', () => menu.filter(onSale).map(dishView)],
   ['GET', '/category', () => categories.filter((c) => !c.is_archived)],
-  ['GET', '/menu/archive', (c) => { staffOf(c.req, ...ADMINS); return { categories: categories.filter((x) => x.is_archived), menu: menu.filter((d) => !onSale(d)) } }],
+  ['GET', '/menu/archive', (c) => { staffOf(c.req, ...ADMINS); return { categories: categories.filter((x) => x.is_archived), menu: menu.filter((d) => !onSale(d)).map(dishView) } }],
   // Меню правит форма с фото (multipart): так же её присылала прежняя админка.
   ['POST', '/menu', (c) => {
     staffOf(c.req, ...ADMINS)
     const dish = { id: Math.max(...menu.map((d) => d.id)) + 1, is_available: true, ...dishFields(c.body) }
     if (!dish.name || !dish.image) fail(400, ['name va image majburiy'])
     menu.push(dish)
-    return dish
+    return dishView(dish)
   }],
-  ['PUT', '/menu/:id', (c) => { staffOf(c.req, ...ADMINS); return Object.assign(find(menu, c.p.id), dishFields(c.body)) }],
+  ['PUT', '/menu/:id', (c) => { staffOf(c.req, ...ADMINS); return dishView(Object.assign(find(menu, c.p.id), dishFields(c.body))) }],
   ['DELETE', '/menu/:id', (c) => { staffOf(c.req, ...ADMINS); menu.splice(menu.indexOf(find(menu, c.p.id, 'Topilmadi')), 1); return { message: 'ok' } }],
   ['POST', '/category', (c) => { staffOf(c.req, ...ADMINS); const x = { id: Math.max(...categories.map((d) => d.id)) + 1, ...categoryFields(c.body) }; if (!x.name || !x.image) fail(400, ['name va image majburiy']); categories.push(x); return x }],
   ['PUT', '/category/:id', (c) => { staffOf(c.req, ...ADMINS); return Object.assign(find(categories, c.p.id, 'Topilmadi'), categoryFields(c.body)) }],
@@ -845,6 +1011,54 @@ for (const [h, status, guests, who] of [[5, 'pending', 4, ali], [29, 'pending', 
   reservations.push({ id: id(), status, reserved_at: at, guests, comment: guests > 5 ? 'День рождения, нужен торт' : null, table_label: status === 'confirmed' ? 'Стол 3' : null, staff_note: null, order_id: null, source: 'site', created_by: null, seated_by: null, customer_id: who.id, customer_name: who.full_name, customer_phone: who.phone, createdAt: now() })
 }
 
+// Прошлые заказы и посещения стенда: чтобы графикам, скорости и воронке было что показать.
+{
+  let seed = 20261226
+  // Свой генератор с постоянным зерном: стенд после каждого запуска показывает одни и те же данные.
+  const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296 }
+  const pick = (n) => Math.floor(rnd() * n)
+  const guests = [ali, lola, ...['Тимур', 'Камила', 'Sardor', 'Aziza', 'Мадина', 'Jasur'].map((full_name, i) => { const g = { id: id(), phone: `+99890700000${i}`, full_name, is_blocked: false, createdAt: ago((60 - i * 7) * 1440) }; customers.push(g); return g })]
+  const popular = [0, 5, 12, 20, 33, 45, 52, 60, 70, 80, 90, 110]
+  for (let day = 44; day >= 1; day -= 1) {
+    for (let n = 0; n < 1 + pick(day % 7 < 2 ? 5 : 3); n += 1) {
+      const start = Date.now() - day * 86_400_000 - pick(600) * 60_000
+      const at = (min) => new Date(start + min * 60_000).toISOString()
+      const type = ['delivery', 'delivery', 'pickup', 'dine_in'][pick(4)]
+      const who = guests[day > 30 ? pick(4) : pick(guests.length)]
+      const o = makeOrder(who, { type, items: some([popular[pick(popular.length)], 1 + pick(2)], [popular[pick(popular.length)], 1]), createdAt: at(0), ...(type === 'delivery' ? { address: 'ул. Навои, 7', lat: 40.486, lng: 68.78 } : {}) })
+      orders.push(orders.shift()) // старые заказы — в конец списка
+      o.history[0].createdAt = at(0)
+      const step = (status, min) => { o.status = status; o.history.push({ id: id(), status, status_label: LABEL[status], changed_by: 'Оператор Мадина', note: null, createdAt: at(min) }) }
+      if (pick(9) === 0) { step('cancelled', 6); o.cancel_reason = 'Mijoz bekor qildi'; continue }
+      const accept = 2 + pick(pick(6) === 0 ? 14 : 5)
+      const cook = accept + 12 + pick(22)
+      step('preparing', accept)
+      step('ready', cook)
+      if (type === 'delivery') { step('on_the_way', cook + 3 + pick(12)); step('delivered', cook + 22 + pick(25)) } else step('delivered', cook + 4 + pick(type === 'pickup' ? 25 : 8))
+      if (pick(3) === 0) o.payment_method = 'payme'
+    }
+  }
+  const uuid = () => { const h = Array.from({ length: 32 }, () => pick(16).toString(16)).join(''); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20)}` }
+  const people = Array.from({ length: 260 }, uuid)
+  const looked = [0, 5, 12, 20, 33, 45, 52, 60, 70, 80, 90, 110, 130, 150].map((i) => menu[i].id)
+  for (let day = 59; day >= 0; day -= 1) {
+    for (let n = 0; n < 8 + pick(14); n += 1) {
+      const start = new Date(Date.now() - day * 86_400_000 - (day ? pick(840) : 10 + pick(300)) * 60_000).toISOString()
+      const v = { visitor: people[pick(day > 30 ? 120 : people.length)], device: ['mobile', 'mobile', 'mobile', 'desktop', 'desktop', 'tablet'][pick(6)], lang: pick(5) ? 'uz' : 'ru', start, last: start, pages: 1 + pick(9), dishes: new Set(), carts: new Set(), checkout: false, order: false }
+      for (let k = pick(4); k > 0; k -= 1) v.dishes.add(looked[pick(looked.length)])
+      // Первые два блюда смотрят часто, а берут редко: на них отчёт ставит жёлтую отметку.
+      if (pick(3) === 0) v.dishes.add(looked[pick(2)])
+      for (const dish of v.dishes) if (dish !== looked[0] && dish !== looked[1] && pick(4) === 0) v.carts.add(dish)
+      if (pick(14) === 0) v.carts.add(looked[2 + pick(6)])
+      v.checkout = v.carts.size > 0 && pick(3) > 0
+      v.order = v.checkout && pick(3) > 0
+      visits.set(uuid(), v)
+    }
+  }
+  // Двое на сайте прямо сейчас.
+  for (const v of [...visits.values()].slice(-2)) v.last = now()
+}
+
 // Отзывы стенда: о кафе и о трёх официантах, за сегодня, за месяц и за прошлые месяцы.
 {
   const waiter = (full_name, phone_number, birthday = null) => { const e = { id: id(), full_name, phone_number, role: 'ofitsiant', birthday }; employees.push(e); return e }
@@ -981,6 +1195,7 @@ const server = http
         const before = method === 'GET' ? null : copyState()
         const answer = handler({ req, body, p: match.groups ?? {}, q: url.searchParams })
         if (before) announce(before)
+        if (answer instanceof Raw) return res.writeHead(answer.status, answer.headers).end(answer.data)
         return reply(method === 'POST' ? 201 : 200, answer)
       }
       fail(404, `Cannot ${req.method} ${url.pathname}`)

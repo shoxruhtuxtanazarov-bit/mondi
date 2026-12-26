@@ -62,6 +62,8 @@ type PanelValue = {
   lang: Locale
   me: Staff
   call: Call
+  /** Скачать файл отчёта: ссылкой нельзя, серверу нужен токен сотрудника. */
+  download: (path: string, filename: string) => Promise<void>
   say: (message: string, bad?: boolean) => void
   /** Заказы в работе: их опрашивает Office, а показывают доска и поиск. */
   orders: StaffOrder[] | null
@@ -90,6 +92,22 @@ export function makeCall(token: string, onExpired: () => void): Call {
       if (err instanceof ApiError && err.status === 401) onExpired()
       throw err
     }
+  }
+}
+
+/** Файл с токеном сотрудника. Берём blob, а не текст: иначе пропадёт знак в начале файла и Excel испортит кириллицу. */
+export function makeDownload(token: string, onExpired: () => void) {
+  return async (path: string, filename: string) => {
+    const res = await fetch(API_URL + path, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }).catch(() => null)
+    if (res?.status === 401) onExpired()
+    if (!res?.ok) throw new ApiError(res?.status ?? 0, '')
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(await res.blob())
+    link.download = filename
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(link.href), 30_000)
   }
 }
 

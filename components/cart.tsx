@@ -1,6 +1,7 @@
 'use client'
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { track } from '@/lib/track'
 import Link from 'next/link'
 import { AnimatePresence, motion } from 'motion/react'
 import { formatPrice, num } from '@/lib/format'
@@ -66,6 +67,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [bump, setBump] = useState(0)
   const [isOpen, setOpen] = useState(false)
   const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  // Что уже лежит в корзине: в отчёт посещений идёт только первое добавление блюда.
+  const inCart = useRef(new Set<number>())
+  useEffect(() => {
+    inCart.current = new Set(items.map((x) => x.id))
+  }, [items])
+  const countNew = (id: number) => {
+    if (inCart.current.has(id)) return
+    inCart.current.add(id)
+    track({ type: 'cart', menu_id: id })
+  }
 
   // Сохранённую корзину читаем после первой отрисовки: на сервере её нет.
   useEffect(() => {
@@ -130,6 +141,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   /** «Повторить заказ»: блюда добавляются к тому, что уже лежит в корзине. */
   const addMany = useCallback((dishes: CartItem[]) => {
+    dishes.forEach((x) => countNew(x.id))
     setItems((list) => {
       const next = [...list]
       for (const dish of dishes) {
@@ -150,6 +162,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const add = useCallback((dish: AddInput, from?: Element | null) => {
+    countNew(dish.id)
     setItems((list) => {
       if (list.some((x) => x.id === dish.id)) return list.map((x) => (x.id === dish.id ? { ...x, qty: Math.min(MAX_QTY, x.qty + 1) } : x))
       return [...list, { id: dish.id, name: dish.name, price: dish.price, src: dish.img?.src ?? null, qty: 1 }]

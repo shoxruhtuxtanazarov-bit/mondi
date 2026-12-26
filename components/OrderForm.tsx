@@ -8,6 +8,7 @@ import { api, deliveryQuote, isOnline, ApiError, cafeIso, errorText, ORDER_TYPE,
 import { formatPrice } from '@/lib/format'
 import { canLinkPay, linkPayFor, markComment, markPayStarted, payLink, readComment, rememberLink, type LinkMethod } from '@/lib/pay'
 import { plural } from '@/lib/i18n'
+import { track as countVisit } from '@/lib/track'
 import { AddressFields, AddressTitle, checkAddress, Contact, type AddressDraft } from './account'
 import { scrollToId, useI18n } from './app'
 import { CartLines, useCart } from './cart'
@@ -148,6 +149,15 @@ export function OrderForm() {
   }, [live, setPrices])
   const gone = useMemo(() => (live ? cart.items.filter((x) => !live.get(x.id)?.available) : []), [live, cart.items])
 
+  // Отчёт посещений: гость открыл оформление с блюдами в корзине. Один раз за открытие страницы.
+  const begun = useRef(false)
+  const filled = cart.ready && cart.items.length > 0
+  useEffect(() => {
+    if (!filled || begun.current) return
+    begun.current = true
+    countVisit({ type: 'checkout' })
+  }, [filled])
+
   const finish = (order: Order, linked?: LinkMethod) => {
     rememberOrder(order)
     forgetAddress()
@@ -201,6 +211,8 @@ export function OrderForm() {
         website: trap,
       }
       const { order } = await authed<{ order: Order }>('/orders', { method: 'POST', body })
+      // В отчёт посещений заказ уходит сразу: дальше гостя может унести на страницу оплаты.
+      countVisit({ type: 'order' })
       if (linked) rememberLink(order.track_token, linked)
       finish(order, linked)
     } catch (err) {

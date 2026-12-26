@@ -6,7 +6,7 @@ import { Box, Button, ChakraProvider, chakra, Center, Flex, Grid, Heading, Input
 import { ArrowLeft, ArrowRight, LogOut, RefreshCw, Send } from 'lucide-react'
 import { api, ApiError, errorText } from '@/lib/api'
 import type { Locale } from '@/lib/i18n'
-import { forgetWarm, makeCall, PanelProvider, useCountdown, type Staff, type StaffOrder } from './core'
+import { forgetWarm, makeCall, makeDownload, PanelProvider, useCountdown, type Staff, type StaffOrder } from './core'
 import { unlockSound, useLive } from './live'
 import { panelText } from './text'
 import { system } from './theme'
@@ -74,6 +74,7 @@ function Session() {
   }, [])
   const expired = t.expired
   const call = useMemo(() => makeCall(token ?? '', () => drop(expired)), [token, drop, expired])
+  const download = useMemo(() => makeDownload(token ?? '', () => drop(expired)), [token, drop, expired])
   // Соединяемся после входа; выход, смена пароля и блокировка его закрывают.
   const live = useLive(me ? token : null, useCallback(() => drop(expired), [drop, expired]))
   const say = useCallback((title: string, bad = false) => void toaster.create({ title, type: bad ? 'error' : 'success' }), [])
@@ -130,7 +131,7 @@ function Session() {
     drop()
   }
   return (
-    <PanelProvider value={{ t, lang, me, call, say, orders, openOrder, version, refresh, live }}>
+    <PanelProvider value={{ t, lang, me, call, download, say, orders, openOrder, version, refresh, live }}>
       {me.role === 'COURIER' ? (
         <Center minH="100dvh" p="6">
           <Stack gap="4" maxW="360px">

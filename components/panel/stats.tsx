@@ -6,6 +6,7 @@ import { ArrowLeftRight, Ban, Bike, ChartColumn, CircleCheckBig, ClipboardList, 
 import { animate, motion, useReducedMotion } from 'motion/react'
 import { ORDER_STATUS, ORDER_TYPE, PAYMENT, PAYMENT_METHODS, query, type PaymentMethod } from '@/lib/api'
 import { formatPrice } from '@/lib/format'
+import { Analytics } from './analytics'
 import { cafeDay, useLoad, usePanel } from './core'
 import { Await, Card, lastDays, Period } from './ui'
 
@@ -165,6 +166,7 @@ export function Stats() {
           </Card>
         )}
       </Await>
+      <Analytics range={range} />
     </Stack>
   )
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
 import { MotionConfig } from 'motion/react'
@@ -8,6 +8,7 @@ import { getDict, type Dict, type Locale } from '@/lib/i18n'
 import { CartProvider } from './cart'
 import { refreshSession, useLoginAsk } from './session'
 import type { Season } from '@/lib/season'
+import { track } from '@/lib/track'
 import { SeasonProvider } from './season'
 
 const LoginDialog = dynamic(() => import('./Verify').then((m) => m.LoginDialog), { ssr: false })
@@ -61,6 +62,18 @@ function RevealFallback() {
   return null
 }
 
+/** Считает открытые страницы для отчёта посещений. Адрес запоминаем, чтобы одна страница не ушла дважды. */
+function VisitCounter() {
+  const pathname = usePathname()
+  const sent = useRef('')
+  useEffect(() => {
+    if (sent.current === pathname) return
+    sent.current = pathname
+    track({ type: 'page' })
+  }, [pathname])
+  return null
+}
+
 /** Следит за входом на всех страницах: продлевает его и показывает окно, когда оно нужно. */
 function SessionKeeper() {
   const ask = useLoginAsk()
@@ -74,6 +87,7 @@ export function Providers({ lang, season, children }: { lang: Locale; season: Se
     <I18nContext.Provider value={value}>
       <MotionConfig reducedMotion="user">
         <RevealFallback />
+        <VisitCounter />
         <SeasonProvider season={season}>
           <CartProvider>
             {children}

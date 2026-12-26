@@ -24,7 +24,10 @@ export type Img = { src: string; w: number; h: number; c?: string }
 export type Dish = {
   id: number
   name: string
+  /** Сколько платит гость: со скидкой, если она есть. */
   price: number
+  /** Цена без скидки. Равна price, когда скидки нет. */
+  oldPrice: number
   discount: number
   isNew: boolean
   available: boolean
@@ -45,6 +48,8 @@ type RawRecord = {
   name?: string | null
   price?: string | number | null
   discount?: string | number | null
+  /** Цена со скидкой, которую считает backend (округляет вниз до 100 сум). null — цена записана с ошибкой. */
+  final_price?: number | null
   new?: boolean | null
   description?: string | null
   image?: string | null
@@ -100,7 +105,8 @@ function normalize(raw: RawCategory[]): Category[] {
     const dishes: Dish[] = [...(c.records ?? [])].sort(bySort).map((r) => ({
       id: r.id,
       name: cleanName(r.name),
-      price: Number(r.price) || 0,
+      price: r.final_price ?? (Number(r.price) || 0),
+      oldPrice: Number(r.price) || 0,
       discount: Number(r.discount) || 0,
       isNew: Boolean(r.new),
       available: r.is_available !== false,
