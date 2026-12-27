@@ -335,7 +335,7 @@ export function Halls() {
           onClose={() => setDialog(null)}
           onSave={async (meta, template) => {
             try {
-              const made = read(await store.create({ ...meta, items: template ? TEMPLATES[template].items : [] }))
+              const made = read(await store.create({ ...meta, items: template ? TEMPLATES[template].items.map((x) => toBody({ ...x, key: '' })) : [] }))
               setSaved((list) => [...(list ?? []), made])
               setHallId(made.id)
               setSelected(null)

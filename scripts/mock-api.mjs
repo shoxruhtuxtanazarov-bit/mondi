@@ -207,7 +207,8 @@ function dispatch(o) {
   setTimeout(() => live(() => {
     if (o.dispatch?.status !== 'queued' || done(o)) return
     const attempts = o.dispatch.attempts + 1
-    if (/TY-FAIL/i.test(o.comment ?? '') && attempts === 1) setDispatch(o, { status: 'failed', attempts, last_error: 'Tez Yetkaz javob bermadi (timeout)' })
+    if (partnerPaused()) setDispatch(o, { status: 'failed', attempts, last_error: 'Tez Yetkaz pauzada: buyurtma qabul qilinmadi' })
+    else if (/TY-FAIL/i.test(o.comment ?? '') && attempts === 1) setDispatch(o, { status: 'failed', attempts, last_error: 'Tez Yetkaz javob bermadi (timeout)' })
     else setDispatch(o, { status: 'sent', attempts, sent_at: now(), external_id: String(118000 + o.id), partner_status: 'new' })
   }), 1200)
 }
@@ -337,11 +338,18 @@ function hallBody(body, old) {
 function hallItems(hall, list) {
   if (!Array.isArray(list) || list.length > 300) fail(400, ['items: 0–300 ta'])
   const labels = new Set()
+  // Повтор id — не ошибка: первый предмет остаётся оригиналом, следующие создаются как новые (ТЗ 8).
+  const taken = new Set()
   return list.map((raw) => {
-    const b = dto(raw, ['id', 'kind', 'x', 'y', 'width', 'depth', 'rotation', 'label', 'seats', 'shape', 'is_bookable', 'style', 'color'])
+    const b = dto(raw, ['id', 'kind', 'x', 'y', 'width', 'depth', 'rotation', 'label', 'seats', 'shape', 'is_bookable', 'style', 'color', 'bare'])
     if (!KINDS.includes(b.kind)) fail(400, [`kind: ${KINDS.join(', ')}`])
     if (b.id !== undefined && !hall.items.some((x) => x.id === b.id)) fail(400, [`items.id ${b.id}: bu zalda bunday element yo‘q`])
     const table = b.kind === 'table'
+    const own = b.id !== undefined && !taken.has(b.id) ? b.id : undefined
+    if (own !== undefined) taken.add(own)
+    // bare отдельно не хранится: у стола он уезжает в конец style («wood_bare»), в ответе его нет.
+    const style = word(b.style, 'style')
+    const bare = table && b.bare === true && !String(style ?? '').endsWith('_bare')
     const label = b.label == null || b.label === '' ? null : text(b.label, 1, 30, 'label')
     if (table) {
       if (!label) fail(400, ['Stol uchun label majburiy'])
@@ -349,10 +357,10 @@ function hallItems(hall, list) {
       labels.add(label.toLowerCase())
     }
     return {
-      id: b.id ?? id(), kind: b.kind, x: whole(b.x, 0, hall.width, 'x'), y: whole(b.y, 0, hall.length, 'y'), width: whole(b.width, 10, 5000, 'width'), depth: whole(b.depth, 5, 5000, 'depth'),
+      id: own ?? id(), kind: b.kind, x: whole(b.x, 0, hall.width, 'x'), y: whole(b.y, 0, hall.length, 'y'), width: whole(b.width, 10, 5000, 'width'), depth: whole(b.depth, 5, 5000, 'depth'),
       rotation: whole(b.rotation ?? 0, 0, 359, 'rotation'), label, seats: table ? whole(b.seats, 1, 30, 'seats') : null,
       shape: table ? (['round', 'rect'].includes(b.shape) ? b.shape : fail(400, ['shape: round, rect'])) : null, is_bookable: table ? b.is_bookable !== false : false,
-      style: word(b.style, 'style'), color: word(b.color, 'color'),
+      style: bare ? `${style ?? 'wood'}_bare` : style, color: word(b.color, 'color'),
     }
   })
 }
@@ -387,8 +395,12 @@ const unseat = (gone) => { for (const r of reservations) if (r.table_id && gone(
 
 const SERVICES = ['delivery', 'pickup', 'dine_in', 'booking']
 const ordering = Object.fromEntries(SERVICES.map((key) => [key, { is_open: true, reopen_at: null, message_uz: null, message_ru: null, updated_by: null, updated_at: null }]))
+/** Пауза Tez Yetkaz: отдельный рычаг админа. is_open: null — из панели ещё не управляли. */
+const partner = { connected: TY_ON, is_open: null, reopen_at: null, message_uz: null, message_ru: null, updated_by: null, updated_at: null }
+const partnerPaused = () => partner.connected && partner.is_open === false
 /** Время открытия пришло — услуга открывается сама, без сигнала в сокет. */
 function reopenDue() {
+  if (partnerPaused() && partner.reopen_at && Date.parse(partner.reopen_at) <= Date.now()) Object.assign(partner, { is_open: true, reopen_at: null, message_uz: null, message_ru: null })
   for (const key of SERVICES) {
     const s = ordering[key]
     if (!s.is_open && s.reopen_at && Date.parse(s.reopen_at) <= Date.now()) Object.assign(s, { is_open: true, reopen_at: null, message_uz: null, message_ru: null })
@@ -398,6 +410,8 @@ const orderingView = (forStaff) => {
   reopenDue()
   return Object.fromEntries(SERVICES.map((key) => {
     const { updated_by, updated_at, ...open } = ordering[key]
+    // Гостю доставка закрыта и при паузе Tez Yetkaz; сотруднику его рычаг виден отдельно, delivery не меняется.
+    if (!forStaff && key === 'delivery' && open.is_open && partnerPaused()) return [key, { is_open: false, reopen_at: partner.reopen_at, message_uz: partner.message_uz, message_ru: partner.message_ru }]
     return [key, forStaff ? { ...open, updated_by, updated_at } : open]
   }))
 }
@@ -405,6 +419,22 @@ const orderingView = (forStaff) => {
 function mustBeOpen(key) {
   reopenDue()
   if (!ordering[key].is_open) fail(400, ordering[key].message_uz || 'Vaqtincha to‘xtatilgan', { error: 'OrderingClosed' })
+  if (key === 'delivery' && partnerPaused()) fail(400, partner.message_uz || 'Vaqtincha to‘xtatilgan', { error: 'OrderingClosed' })
+}
+const partnerView = () => (reopenDue(), { ...partner })
+function patchPartner(body, me) {
+  const one = dto(body, ['is_open', 'reopen_at', 'message_uz', 'message_ru'])
+  if (!partner.connected) fail(400, 'Tez Yetkaz ulanmagan')
+  if (typeof one.is_open !== 'boolean') fail(400, ['is_open: true yoki false'])
+  const at = one.is_open || one.reopen_at == null ? null : Date.parse(one.reopen_at)
+  if (at !== null && (Number.isNaN(at) || at <= Date.now() || at > Date.now() + 30 * 86_400_000)) fail(400, ['reopen_at: kelajakda, 30 kundan oshmasin'])
+  const reason = (v, label) => (v == null || v === '' ? null : typeof v === 'string' && v.length <= 200 ? v.trim() : fail(400, [`${label}: 200 belgigacha`]))
+  const next = one.is_open ? { is_open: true, reopen_at: null, message_uz: null, message_ru: null } : { is_open: false, reopen_at: at === null ? null : new Date(at).toISOString(), message_uz: reason(one.message_uz, 'message_uz'), message_ru: reason(one.message_ru, 'message_ru') }
+  // Стенд: причина «TY-REFUSE» — Tez Yetkaz «не принял» паузу, состояние прежнее.
+  if (/TY-REFUSE/i.test(next.message_uz ?? '')) fail(502, 'Tez Yetkaz pauzani qabul qilmadi (timeout)', { error: 'PartnerPauseFailed' })
+  Object.assign(partner, next, { updated_by: actor(me), updated_at: now() })
+  io.to('office').emit('ordering:updated', {})
+  return partnerView()
 }
 function patchOrdering(body, me) {
   const b = dto(body, SERVICES)
@@ -420,6 +450,7 @@ function patchOrdering(body, me) {
     next[key] = { is_open: false, reopen_at: at === null ? null : new Date(at).toISOString(), message_uz: reason(one.message_uz, 'message_uz'), message_ru: reason(one.message_ru, 'message_ru') }
   }
   // Проверили всё — только теперь меняем: запрос либо проходит целиком, либо не меняет ничего.
+  // Tez Yetkaz этот запрос не трогает: у него свой адрес.
   for (const key of Object.keys(next)) Object.assign(ordering[key], next[key], { updated_by: actor(me), updated_at: now() })
   if (Object.keys(next).length) io.to('office').emit('ordering:updated', {})
   return orderingView(true)
@@ -773,6 +804,8 @@ const routes = [
   ['GET', '/ordering', () => orderingView(false)],
   ['GET', '/staff/ordering', (c) => (staffOf(c.req, ...OFFICE), orderingView(true))],
   ['PATCH', '/staff/ordering', (c) => patchOrdering(c.body, staffOf(c.req, ...OFFICE))],
+  ['GET', '/staff/ordering/tez-yetkaz', (c) => (staffOf(c.req, ...OFFICE), partnerView())],
+  ['PATCH', '/staff/ordering/tez-yetkaz', (c) => patchPartner(c.body, staffOf(c.req, ...ADMINS))],
 
   // Отзывы о кафе и об официантах. Оставить отзыв может любой, читать и удалять — админ.
   ['POST', '/comments', (c) => {
@@ -982,6 +1015,25 @@ const routes = [
   }],
 
   ['GET', '/customer', (c) => { staffOf(c.req, ...OFFICE); const q = (c.q.get('q') ?? '').toLowerCase(); return paged(customers.filter((x) => `${x.phone} ${x.full_name ?? ''}`.toLowerCase().includes(q)), c.q) }],
+  // История гостя (ТЗ 9, B5): заказы и брони одним списком, новые сверху, по 10.
+  ['GET', '/customer/:id/history', (c) => {
+    staffOf(c.req, ...OFFICE)
+    const who = find(customers, c.p.id, 'Mijoz topilmadi')
+    const kind = c.q.get('kind')
+    if (kind && !['delivery', 'pickup', 'dine_in', 'booking'].includes(kind)) fail(400, ['kind: delivery, pickup, dine_in, booking'])
+    const own = orders.filter((o) => o.customer_id === who.id)
+    // Бронь, которую оператор добавил по телефону, тоже попадает сюда, если номер гостя записан.
+    const booked = reservations.filter((r) => r.customer_id === who.id || (r.customer_phone && r.customer_phone === who.phone))
+    const all = [
+      ...own.map((o) => ({ kind: o.type, id: o.id, status: o.status, created_at: o.createdAt, planned_at: o.scheduled_at ?? null, total: o.items_total + o.delivery_fee, payment_status: o.payment_status, cancel_reason: o.cancel_reason ?? null, guests: null, table_label: null, linked_id: reservations.find((r) => r.order_id === o.id)?.id ?? null })),
+      ...booked.map((r) => ({ kind: 'booking', id: r.id, status: r.status, created_at: r.createdAt, planned_at: r.reserved_at, guests: r.guests, table_label: r.table_label ?? null, linked_id: r.order_id ?? null, total: null, payment_status: null, cancel_reason: r.cancel_reason ?? null })),
+    ].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)
+    const count = (k) => all.filter((x) => x.kind === k).length
+    const page = paged(kind ? all.filter((x) => x.kind === kind) : all, c.q, 10)
+    // Числа в summary от фильтра не зависят; spent — только выполненные заказы.
+    page.data = { summary: { all: all.length, delivery: count('delivery'), pickup: count('pickup'), dine_in: count('dine_in'), booking: count('booking'), spent: own.filter((o) => o.status === 'delivered').reduce((n, o) => n + o.items_total + o.delivery_fee, 0) }, ...page.data }
+    return page
+  }],
   ['PUT', '/customer/:id/block', (c) => { staffOf(c.req, ...ADMINS); const b = dto(c.body, ['is_blocked', 'reason']); if (b.is_blocked) closeSessions((t, x) => x.customer.id === Number(c.p.id)); return Object.assign(find(customers, c.p.id, 'Topilmadi'), { is_blocked: b.is_blocked, block_reason: b.is_blocked ? (b.reason ?? null) : null }) }],
 ]
 

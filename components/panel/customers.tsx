@@ -2,11 +2,11 @@
 
 import { useState } from 'react'
 import { Avatar, Box, Button, CloseButton, Drawer, Flex, Grid, HStack, Input, Portal, Stack, Text } from '@chakra-ui/react'
-import { Ban, Phone, ShieldCheck, ShoppingBag, UserX } from 'lucide-react'
-import { errorText, formatMoment, pages, query, rows } from '@/lib/api'
+import { Armchair, Ban, Bike, CalendarDays, History, Phone, ShieldCheck, ShoppingBag, UserX } from 'lucide-react'
+import { errorText, formatMoment, pages, query, rows, type OrderStatus, type OrderType, type ReservationStatus } from '@/lib/api'
 import { formatPrice, phoneDigits } from '@/lib/format'
-import { prettyPhone, searchTerm, telHref, useLater, useLoad, useOrderFromUrl, usePanel, type StaffOrder } from './core'
-import { Await, Chips, Empty, Labeled, Mark, Modal, OrderMark, Pager, SearchField, Tap, TypeMark } from './ui'
+import { prettyPhone, searchTerm, telHref, useLater, useLoad, useOrderFromUrl, usePanel } from './core'
+import { Await, BookingMark, Chips, Empty, Labeled, Mark, Modal, OrderMark, Pager, SearchField, Tap, TypeMark } from './ui'
 
 type Customer = { id: number; phone: string; full_name: string | null; is_blocked?: boolean; block_reason?: string | null; blocked_reason?: string | null; createdAt?: string }
 
@@ -70,12 +70,30 @@ export function Customers() {
   )
 }
 
+/** Запись истории гостя: заказ или бронь. Номера у заказа и брони могут совпасть, поэтому ключ — вид и номер вместе. */
+type Kind = OrderType | 'booking'
+type Entry = {
+  kind: Kind; id: number; status: string; created_at: string; planned_at: string | null
+  total: number | null; payment_status: string | null; cancel_reason: string | null
+  guests: number | null; table_label: string | null; linked_id: number | null
+}
+type History = { summary?: Partial<Record<'all' | Kind | 'spent', number>>; records?: Entry[]; pagination?: unknown }
+const KINDS: Kind[] = ['delivery', 'pickup', 'dine_in', 'booking']
+const KIND_ICON: Record<Kind, typeof Bike> = { delivery: Bike, pickup: ShoppingBag, dine_in: Armchair, booking: CalendarDays }
+
 function CustomerDrawer({ customer: c, canBlock, onClose, onBlock }: { customer: Customer; canBlock: boolean; onClose: () => void; onBlock: () => void }) {
   const { t, lang, call, openOrder } = usePanel()
+  const h = t.guestLog
   const [open, setOpen] = useState(true)
-  const path = '/staff/orders' + query({ phone: phoneDigits(c.phone), page: 1 })
-  const { data, error } = useLoad(() => call<unknown>(path), path)
-  const orders = rows<StaffOrder>(data)
+  const [kind, setKind] = useState<'all' | Kind>('all')
+  const [page, setPage] = useState(1)
+  // Заказы и брони гостя одним списком, новые сверху, по 10 на страницу.
+  const path = `/customer/${c.id}/history` + query({ page, kind: kind === 'all' ? '' : kind })
+  const { data, error, busy } = useLoad(() => call<History>(path), path)
+  const list = (data?.records ?? []).filter((x) => x && Number.isInteger(x.id))
+  const sum = data?.summary ?? {}
+  const count = (key: 'all' | Kind) => Number(sum[key]) || 0
+  const pick = (key: 'all' | Kind) => (setKind(key), setPage(1))
   return (
     <Drawer.Root open={open} onOpenChange={(e) => setOpen(e.open)} onExitComplete={onClose} size="md" lazyMount unmountOnExit>
       <Portal>
@@ -89,20 +107,29 @@ function CustomerDrawer({ customer: c, canBlock, onClose, onBlock }: { customer:
               </HStack>
             </Drawer.Header>
             <Drawer.Body>
-              <Stack gap="5">
+              <Stack gap="5" data-history={kind}>
                 <Button asChild size="lg"><a href={telHref(c.phone)}><Phone /> {prettyPhone(c.phone)}</a></Button>
                 {c.is_blocked && <Box p="4" rounded="l2" bg="red.50" color="red.700"><Text fontWeight="700">{t.blocked}</Text><Text>{c.block_reason ?? c.blocked_reason}</Text></Box>}
-                <Stack gap="2.5">
-                  <HStack fontWeight="700"><ShoppingBag size={18} /> {t.orderHistory} {data !== null && `(${pages(data).count ?? orders.length})`}</HStack>
-                  <Await error={error} ready={data !== null} rows={3} empty={!orders.length && <Text color="gray.600">{t.noOrders}</Text>}>
-                    {orders.map((o) => (
-                      <Tap key={o.id} type="button" p="3" borderWidth="1px" shadow="none" onClick={() => openOrder(o.id)}>
-                        <Flex justify="space-between" gap="3"><Text fontWeight="700">№ {o.id}</Text><Text fontWeight="700" fontVariantNumeric="tabular-nums">{formatPrice(o.total)}</Text></Flex>
-                        <Text fontSize="sm" color="gray.600" mb="2">{formatMoment(o.createdAt, lang)}</Text>
-                        <Flex gap="1.5" wrap="wrap"><OrderMark status={o.status} /><TypeMark type={o.type} /></Flex>
-                      </Tap>
-                    ))}
+                <Stack gap="3">
+                  <Flex align="baseline" justify="space-between" gap="3" wrap="wrap">
+                    <HStack fontWeight="700"><History size={18} /> {h.title}</HStack>
+                    {data && <Text color="gray.700" title={h.spentHint} data-spent>{h.spent}: <b style={{ fontVariantNumeric: 'tabular-nums' }}>{formatPrice(Number(sum.spent) || 0)}</b> {t.currency}</Text>}
+                  </Flex>
+                  {data && (
+                    <Flex gap="1.5" wrap="wrap" role="group" aria-label={h.filter}>
+                      {(['all', ...KINDS] as const).map((key) => (
+                        <Button key={key} type="button" size="sm" rounded="full" variant={kind === key ? 'solid' : 'surface'} colorPalette={kind === key ? 'brand' : 'gray'} aria-pressed={kind === key} disabled={key !== 'all' && !count(key) && kind !== key} data-kind={key} onClick={() => pick(key)}>
+                          {key === 'all' ? h.all : h.kinds[key]} <b style={{ fontVariantNumeric: 'tabular-nums' }}>{count(key)}</b>
+                        </Button>
+                      ))}
+                    </Flex>
+                  )}
+                  <Await error={error} ready={data !== null} rows={3} empty={!list.length && <Text color="gray.600">{kind === 'all' ? h.empty : h.emptyKind}</Text>}>
+                    <Stack gap="2.5" opacity={busy ? 0.6 : 1} transition="opacity .2s">
+                      {list.map((x) => (x.kind === 'booking' ? <BookingEntry key={`${x.kind}-${x.id}`} x={x} onOrder={openOrder} /> : <OrderEntry key={`${x.kind}-${x.id}`} x={x} onOpen={openOrder} />))}
+                    </Stack>
                   </Await>
+                  <Pager page={page} total={pages(data).total} onPage={setPage} />
                 </Stack>
               </Stack>
             </Drawer.Body>
@@ -117,6 +144,36 @@ function CustomerDrawer({ customer: c, canBlock, onClose, onBlock }: { customer:
         </Drawer.Positioner>
       </Portal>
     </Drawer.Root>
+  )
+}
+
+/** Заказ в истории: по нажатию открывается окно заказа, как в разделе «Заказы». */
+function OrderEntry({ x, onOpen }: { x: Entry; onOpen: (id: number) => void }) {
+  const { t, lang } = usePanel()
+  const h = t.guestLog
+  return (
+    <Tap type="button" p="3" borderWidth="1px" shadow="none" data-entry={x.kind} onClick={() => onOpen(x.id)}>
+      <Flex justify="space-between" gap="3"><Text fontWeight="700">№ {x.id}</Text><Text fontWeight="700" fontVariantNumeric="tabular-nums">{formatPrice(Number(x.total) || 0)}</Text></Flex>
+      <Text fontSize="sm" color="gray.600" mb="2">{formatMoment(x.created_at, lang)}{x.planned_at ? ` · ${h.onTime(formatMoment(x.planned_at, lang))}` : ''}</Text>
+      <Flex gap="1.5" wrap="wrap"><OrderMark status={x.status as OrderStatus} /><TypeMark type={x.kind as OrderType} />{x.linked_id && <Mark icon={CalendarDays}>{h.booking(x.linked_id)}</Mark>}</Flex>
+      {x.status === 'cancelled' && x.cancel_reason && <Text fontSize="sm" color="red.700" mt="2" overflowWrap="anywhere">{h.reason} {x.cancel_reason}</Text>}
+    </Tap>
+  )
+}
+
+/** Бронь в истории: на какой день и час, сколько гостей и какой стол. */
+function BookingEntry({ x, onOrder }: { x: Entry; onOrder: (id: number) => void }) {
+  const { t, lang } = usePanel()
+  const h = t.guestLog
+  const Icon = KIND_ICON.booking
+  return (
+    <Box p="3" rounded="l2" borderWidth="1px" borderColor="gray.200" bg="brand.50" data-entry="booking">
+      <Flex justify="space-between" align="center" gap="3"><HStack gap="2" fontWeight="700"><Icon size={17} /> {h.booking(x.id)}</HStack><BookingMark status={x.status as ReservationStatus} /></Flex>
+      <Text fontWeight="600" mt="1.5">{x.planned_at ? formatMoment(x.planned_at, lang, true) : '—'}</Text>
+      <Text fontSize="sm" color="gray.700">{[x.guests ? t.people(x.guests) : '', x.table_label?.trim() || h.noTable].filter(Boolean).join(' · ')}</Text>
+      {x.status === 'cancelled' && x.cancel_reason && <Text fontSize="sm" color="red.700" mt="1.5" overflowWrap="anywhere">{h.reason} {x.cancel_reason}</Text>}
+      {x.linked_id && <Button type="button" size="xs" variant="surface" colorPalette="gray" mt="2" onClick={() => onOrder(x.linked_id!)}><ShoppingBag /> {h.order(x.linked_id)}</Button>}
+    </Box>
   )
 }
 

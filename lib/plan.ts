@@ -186,7 +186,8 @@ export function newItem(kind: ItemKind, hall: Hall): PlanItem {
   }
 }
 
-export const copyItem = (item: PlanItem, hall: Hall): PlanItem => ({ ...item, ...newItem(item.kind, hall), width: item.width, depth: item.depth, rotation: item.rotation, seats: item.seats, shape: item.shape, style: item.style, color: item.color, bare: item.bare, label: item.kind === 'zone' ? item.label : newItem(item.kind, hall).label, x: Math.min(hall.width, item.x + 40), y: Math.min(hall.length, item.y + 40) })
+/** Копия — новый предмет: номер оригинала (id) в неё не переходит, иначе сервер примет копию за сам оригинал. */
+export const copyItem = (item: PlanItem, hall: Hall): PlanItem => ({ ...item, ...newItem(item.kind, hall), id: undefined, width: item.width, depth: item.depth, rotation: item.rotation, seats: item.seats, shape: item.shape, style: item.style, color: item.color, bare: item.bare, label: item.kind === 'zone' ? item.label : newItem(item.kind, hall).label, x: Math.min(hall.width, item.x + 40), y: Math.min(hall.length, item.y + 40) })
 
 const RAD = Math.PI / 180
 
