@@ -5,6 +5,7 @@ import { Box, Button, Flex, Grid, HStack, Input, Stack, Text } from '@chakra-ui/
 import { ChartColumn, Clock, Copy, Download, Eye, Filter, Link2, Megaphone, MonitorSmartphone, Signpost, TriangleAlert } from 'lucide-react'
 import { query } from '@/lib/api'
 import { formatPrice } from '@/lib/format'
+import { LINK_CODES, shortPath, type LinkPlace, type LinkTarget } from '@/lib/links'
 import { site } from '@/lib/site'
 import { Bars, decimal, Delta, HourStrip, Lines, numberOf as n, shortDay, StatTile, Table } from './charts'
 import { cafeDay, copyText, useLoad, usePanel } from './core'
@@ -168,21 +169,17 @@ export function Visits() {
   )
 }
 
-const PLACES = ['instagram', 'telegram', 'telegram_bot', 'tiktok', 'facebook', 'youtube', 'google_maps', 'yandex_maps', 'qr', 'sms'] as const
-const TARGETS = { home: '', menu: 'menu', booking: 'booking' } as const
+const PLACES = Object.keys(LINK_CODES) as LinkPlace[]
 
 /** Ссылка с меткой: по ней отчёт узнаёт, откуда пришёл гость. Ничего не хранит — всё, что нужно, есть в самой ссылке. */
 function LinkDialog({ onClose }: { onClose: () => void }) {
-  const { t, lang, say } = usePanel()
+  const { t, say } = usePanel()
   const v = t.visits
-  const [place, setPlace] = useState<string>('instagram')
-  const [target, setTarget] = useState<keyof typeof TARGETS>('home')
-  const [speak, setSpeak] = useState<'uz' | 'ru'>(lang)
+  const [place, setPlace] = useState<LinkPlace>('instagram')
+  const [target, setTarget] = useState<LinkTarget>('home')
   const [name, setName] = useState('')
   const campaign = name.trim().toLowerCase().replace(/[^\p{L}\p{N}_.-]+/gu, '-').replace(/^-+|-+$/g, '')
-  // Главная без языка: сайт сам выберет его по телефону гостя.
-  const path = target === 'home' ? '/' : `/${speak}/${TARGETS[target]}`
-  const link = `${site.url}${path}?${new URLSearchParams({ utm_source: place, ...(campaign ? { utm_campaign: campaign } : {}) })}`
+  const link = `${site.url}${shortPath(place, target, campaign)}`
   const copy = async () => {
     const ok = await copyText(link)
     say(ok ? t.copied : v.copyFail, !ok)
@@ -212,12 +209,6 @@ function LinkDialog({ onClose }: { onClose: () => void }) {
             <Text fontWeight="600" mb="2">{v.linkTarget}</Text>
             <Seg size="sm" label={v.linkTarget} value={target} onChange={setTarget} items={(['home', 'menu', 'booking'] as const).map((key) => ({ value: key, label: v.targets[key] }))} />
           </Box>
-          {target !== 'home' && (
-            <Box>
-              <Text fontWeight="600" mb="2">{v.langs}</Text>
-              <Seg size="sm" label={v.langs} value={speak} onChange={setSpeak} items={(['uz', 'ru'] as const).map((key) => ({ value: key, label: v.langNames[key] }))} />
-            </Box>
-          )}
         </Flex>
         <Labeled label={v.linkName} hint={v.linkNameHint} maxW="460px">
           <Input value={name} maxLength={50} placeholder={v.linkNameExample} onChange={(e) => setName(e.target.value)} data-link-name />
