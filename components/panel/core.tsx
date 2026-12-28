@@ -45,7 +45,7 @@ export type StaffReservation = Reservation & {
   /** Откуда бронь: гость с сайта или сотрудник вручную. У записей сотрудника до 25.12.2026 created_by пуст. */
   /** Сколько человек пришло на самом деле; null — не считали. В guests — сколько указали в брони. */
   guests_came?: number | null
-  source?: 'site' | 'staff' | null; created_by?: Actor | null; seated_by?: Actor | null
+  source?: 'site' | 'staff' | 'tablet' | null; created_by?: Actor | null; seated_by?: Actor | null
 }
 
 export const guestName = (x: StaffOrder | StaffReservation) => x.customer_name ?? x.customer?.full_name ?? ('full_name' in x ? x.full_name : '') ?? ''

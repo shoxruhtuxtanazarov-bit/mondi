@@ -525,6 +525,7 @@ const ru = {
     refundHint: (n: number) => `Оплаченные, но отменённые заказы: ${n}. Верните деньги в кабинете Payme или Click.`,
   },
   bookedBy: {
+    tablet: (name: string) => (name ? `С планшета: ${name}` : 'С планшета'),
     site: 'С сайта',
     staff: 'Добавил сотрудник',
     worker: 'Сотрудник',
@@ -1308,6 +1309,7 @@ const uz: PanelText = {
     refundHint: (n) => `To‘langan, lekin bekor qilingan buyurtmalar: ${n} ta. Pulni Payme yoki Click kabinetidan qaytaring.`,
   },
   bookedBy: {
+    tablet: (name) => (name ? `Planshetdan: ${name}` : 'Planshetdan'),
     site: 'Saytdan',
     staff: 'Xodim qo‘shgan',
     worker: 'Xodim',

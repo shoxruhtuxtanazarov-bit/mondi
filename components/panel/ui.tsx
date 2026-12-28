@@ -6,7 +6,7 @@ import {
   SegmentGroup, Skeleton, Spinner, Stack, Text, Toast, Toaster, type BadgeProps, type BoxProps,
 } from '@chakra-ui/react'
 import {
-  Armchair, Ban, Banknote, Bike, CalendarDays, ChefHat, ChevronLeft, ChevronRight, CircleAlert, CircleCheckBig, Clock, CreditCard, Eye, EyeOff, Globe, Headset, Hourglass, Inbox, PackageCheck, PhoneCall, Search, ShoppingBag, Star, Truck, UserCheck,
+  Armchair, Ban, Banknote, Bike, CalendarDays, ChefHat, ChevronLeft, ChevronRight, CircleAlert, CircleCheckBig, Clock, CreditCard, Eye, EyeOff, Globe, Headset, Hourglass, Inbox, PackageCheck, PhoneCall, Search, ShoppingBag, Star, Tablet, Truck, UserCheck,
   UserX, X, type LucideIcon,
 } from 'lucide-react'
 import { LINK_NAME, readComment } from '@/lib/pay'
@@ -424,13 +424,16 @@ export function TypeMark({ type }: { type: OrderType }) {
 /** Откуда бронь и кто ею занимался: «С сайта», «Оператор: Нодира», а если гостя посадил другой человек — ещё и он. */
 export function BookedBy({ r, mt }: { r: StaffReservation; mt?: BoxProps['mt'] }) {
   const { t } = usePanel()
-  if (r.source !== 'site' && r.source !== 'staff') return null
+  if (r.source !== 'site' && r.source !== 'staff' && r.source !== 'tablet') return null
   const by = r.created_by?.name ? r.created_by : null
-  const sat = r.seated_by?.name && r.seated_by.id !== by?.id ? r.seated_by : null
+  const sat = r.seated_by?.name && (r.seated_by.id !== by?.id || r.seated_by.role !== by?.role) ? r.seated_by : null
   return (
     <Flex data-source={r.source} wrap="wrap" align="center" gap="2" rowGap="1" mt={mt}>
       {r.source === 'site' ? (
         <Mark icon={Globe} tone="blue">{t.bookedBy.site}</Mark>
+      ) : r.source === 'tablet' ? (
+        // Гость сам отметился на планшете в кафе.
+        <Mark icon={Tablet} tone="blue" data-tablet>{t.bookedBy.tablet(by?.name ?? '')}</Mark>
       ) : (
         <Mark icon={Headset} tone="yellow" data-created-by={by?.id}>{by ? `${t.roles[by.role] ?? t.bookedBy.worker}: ${by.name}` : t.bookedBy.staff}</Mark>
       )}

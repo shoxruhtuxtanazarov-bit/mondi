@@ -47,7 +47,7 @@ export function HeadCountDialog({ booking: r, onSave, onClose }: { booking: Staf
   const { t } = usePanel()
   const [busy, setBusy] = useState(false)
   return (
-    <Modal size="sm" icon={Users} title={t.came.ask} hint={r.guests_came != null ? t.came.now(r.guests_came) : r.source === 'staff' && r.status !== 'confirmed' ? undefined : t.came.booked(r.guests)} onClose={onClose}>
+    <Modal size="sm" icon={Users} title={t.came.ask} hint={r.guests_came != null ? t.came.now(r.guests_came) : r.source !== 'site' && r.status !== 'confirmed' ? undefined : t.came.booked(r.guests)} onClose={onClose}>
       {(close) => (
         <HeadCount
           busy={busy}
@@ -70,7 +70,7 @@ export function People({ r, onEdit }: { r: StaffReservation; onEdit?: () => void
   return (
     <Button type="button" size="xs" variant="surface" colorPalette={r.guests_came == null ? 'yellow' : 'brand'} data-fix-came onClick={onEdit}>
       <Users />
-      <Text as="span">{r.guests_came == null ? t.came.unknown : r.source === 'site' && r.guests_came !== r.guests ? t.came.of(r.guests_came, r.guests) : t.came.done(r.guests_came)}</Text>
+      <Text as="span">{r.guests_came == null ? t.came.unknown : r.source !== 'staff' && r.guests_came !== r.guests ? t.came.of(r.guests_came, r.guests) : t.came.done(r.guests_came)}</Text>
       <Pencil />
     </Button>
   )
