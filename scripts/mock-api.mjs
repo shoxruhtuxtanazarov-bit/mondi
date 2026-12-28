@@ -523,7 +523,7 @@ const share = (part, whole) => (whole ? round1((part / whole) * 100) : 0)
 const visits = new Map() // session_id → { visitor, device, lang, start, last, pages, dishes, carts, checkout, order }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 function saveVisit(b) {
-  dto(b, ['visitor_id', 'session_id', 'device', 'lang', 'events'])
+  dto(b, ['visitor_id', 'session_id', 'device', 'lang', 'events', 'source', 'campaign', 'referrer'])
   const bad = []
   if (!UUID.test(b.visitor_id ?? '')) bad.push('visitor_id must be a UUID')
   if (!UUID.test(b.session_id ?? '')) bad.push('session_id must be a UUID')
@@ -537,7 +537,7 @@ function saveVisit(b) {
     if ((e.type === 'dish' || e.type === 'cart') !== Number.isInteger(e.menu_id)) fail(400, [`menu_id: ${e.type}`])
   }
   let v = visits.get(b.session_id)
-  if (!v) visits.set(b.session_id, (v = { visitor: b.visitor_id, device: b.device, lang: b.lang, start: now(), last: now(), pages: 0, dishes: new Set(), carts: new Set(), checkout: false, order: false }))
+  if (!v) visits.set(b.session_id, (v = { source: b.source || (/instagram/.test(b.referrer ?? '') ? 'instagram' : /google/.test(b.referrer ?? '') ? 'google' : b.referrer === undefined ? 'unknown' : 'direct'), campaign: b.campaign || null, visitor: b.visitor_id, device: b.device, lang: b.lang, start: now(), last: now(), pages: 0, dishes: new Set(), carts: new Set(), checkout: false, order: false }))
   v.last = now()
   for (const e of b.events) {
     if (e.type === 'page') v.pages += 1
@@ -545,6 +545,19 @@ function saveVisit(b) {
     else if (e.type === 'cart') v.carts.add(e.menu_id)
     else v[e.type] = true
   }
+}
+function visitSources(list, byCampaign) {
+  const found = new Map()
+  for (const v of list) {
+    if (byCampaign && !v.campaign) continue
+    const key = byCampaign ? `${v.source}/${v.campaign}` : v.source
+    if (!found.has(key)) found.set(key, [])
+    found.get(key).push(v)
+  }
+  return [...found.values()].map((all) => {
+    const ordered = all.filter((v) => v.order).length
+    return { source: all[0].source, ...(byCampaign ? { campaign: all[0].campaign } : {}), visitors: new Set(all.map((v) => v.visitor)).size, sessions: all.length, cart_sessions: all.filter((v) => v.carts.size > 0).length, order_sessions: ordered, conversion_percent: share(ordered, all.length) }
+  }).sort((a, b) => b.sessions - a.sessions)
 }
 function visitStats(q) {
   const p = period(q, 30)
@@ -573,6 +586,8 @@ function visitStats(q) {
     dishes: [...seen].map(([menu_id, r]) => ({ menu_id, name: menu.find((d) => d.id === menu_id)?.name ?? `#${menu_id}`, views: r.views, carts: r.carts, cart_percent: share(r.both, r.views), attention: r.views >= 20 && share(r.both, r.views) < 5 }))
       .sort((a, b) => b.views - a.views || b.carts - a.carts).slice(0, 50),
     devices: ['mobile', 'tablet', 'desktop'].map((device) => ({ device, sessions: cur.list.filter((v) => v.device === device).length })),
+    sources: visitSources(cur.list, false),
+    campaigns: visitSources(cur.list, true),
     langs: ['uz', 'ru'].map((lang) => ({ lang, sessions: cur.list.filter((v) => v.lang === lang).length })),
   }
 }
@@ -1231,7 +1246,8 @@ for (const [h, status, guests, who] of [[5, 'pending', 4, ali], [29, 'pending', 
   for (let day = 59; day >= 0; day -= 1) {
     for (let n = 0; n < 8 + pick(14); n += 1) {
       const start = new Date(Date.now() - day * 86_400_000 - (day ? pick(840) : 10 + pick(300)) * 60_000).toISOString()
-      const v = { visitor: people[pick(day > 30 ? 120 : people.length)], device: ['mobile', 'mobile', 'mobile', 'desktop', 'desktop', 'tablet'][pick(6)], lang: pick(5) ? 'uz' : 'ru', start, last: start, pages: 1 + pick(9), dishes: new Set(), carts: new Set(), checkout: false, order: false }
+      const source = ['instagram', 'instagram', 'instagram', 'direct', 'google', 'telegram_bot'][(day + n) % 6]
+      const v = { source, campaign: source === 'instagram' && n % 4 === 0 ? 'yangi-yil' : null, visitor: people[pick(day > 30 ? 120 : people.length)], device: ['mobile', 'mobile', 'mobile', 'desktop', 'desktop', 'tablet'][pick(6)], lang: pick(5) ? 'uz' : 'ru', start, last: start, pages: 1 + pick(9), dishes: new Set(), carts: new Set(), checkout: false, order: false }
       for (let k = pick(4); k > 0; k -= 1) v.dishes.add(looked[pick(looked.length)])
       // Первые два блюда смотрят часто, а берут редко: на них отчёт ставит жёлтую отметку.
       if (pick(3) === 0) v.dishes.add(looked[pick(2)])

@@ -8,7 +8,7 @@ import { ORDER_STATUS, ORDER_TYPE, PAYMENT, PAYMENT_METHODS, query, type Payment
 import { formatPrice } from '@/lib/format'
 import { Analytics } from './analytics'
 import { cafeDay, useLoad, usePanel } from './core'
-import { ArrivalsReport, CustomersReport } from './people'
+import { ArrivalsReport } from './people'
 import { Await, Card, lastDays, Period, Seg } from './ui'
 
 type Dict = Record<string, unknown>
@@ -59,7 +59,7 @@ function breakdown(data: unknown): Line[] {
 export function Stats() {
   const { t, lang, call } = usePanel()
   const [range, setRange] = useState(() => ({ from: cafeDay(), to: cafeDay() }))
-  const [view, setView] = useState<'sales' | 'people' | 'arrivals'>('sales')
+  const [view, setView] = useState<'sales' | 'arrivals'>('sales')
   const path = '/staff/orders/stats' + query(range)
   const { data, error, busy } = useLoad(() => call<Dict>(path), path)
   const names: Record<string, string> = { ...ORDER_TYPE[lang], ...ORDER_STATUS[lang], ...PAYMENT[lang], ...t.sources }
@@ -81,8 +81,8 @@ export function Stats() {
   return (
     <Stack gap="5">
       <Period value={range} onChange={setRange} presets={lastDays(t)} />
-      <Seg label={t.report.view} value={view} onChange={setView} items={(['sales', 'people', 'arrivals'] as const).map((k) => ({ value: k, label: t.report.views[k] }))} />
-      {view === 'people' ? <CustomersReport range={range} /> : view === 'arrivals' ? <ArrivalsReport range={range} /> : (
+      <Seg label={t.report.view} value={view} onChange={setView} items={(['sales', 'arrivals'] as const).map((k) => ({ value: k, label: t.report.views[k] }))} />
+      {view === 'arrivals' ? <ArrivalsReport range={range} /> : (
       <>
       <Await error={error} ready={Boolean(data)} rows={2} height="140px">
         <Grid templateColumns={{ base: 'repeat(2, minmax(0, 1fr))', lg: 'minmax(0, 1.7fr) repeat(3, minmax(0, 1fr))' }} gap="4" opacity={busy ? 0.6 : 1} transition="opacity .2s">

@@ -1,18 +1,20 @@
 'use client'
 
 import { useState } from 'react'
-import { Box, Flex, Grid, HStack, Stack, Text } from '@chakra-ui/react'
-import { ChartColumn, Clock, Eye, Filter, MonitorSmartphone, TriangleAlert } from 'lucide-react'
+import { Box, Button, Flex, Grid, HStack, Input, Stack, Text } from '@chakra-ui/react'
+import { ChartColumn, Clock, Copy, Eye, Filter, Link2, Megaphone, MonitorSmartphone, Signpost, TriangleAlert } from 'lucide-react'
 import { query } from '@/lib/api'
 import { formatPrice } from '@/lib/format'
+import { site } from '@/lib/site'
 import { Bars, decimal, Delta, HourStrip, Lines, numberOf as n, shortDay, StatTile, Table } from './charts'
-import { cafeDay, useLoad, usePanel } from './core'
-import { Await, Card, Empty, lastDays, Mark, Period } from './ui'
+import { cafeDay, copyText, useLoad, usePanel } from './core'
+import { Await, Card, Empty, Labeled, lastDays, Mark, Period, Seg } from './ui'
 
 /** Посещения сайта (ТЗ, B11): сколько людей заходит, докуда доходят и какие блюда смотрят, но не берут. */
 type Sum = { visitors?: number; sessions?: number; page_views?: number; order_sessions?: number; conversion_percent?: number; returning_visitors?: number }
 type Step = 'visit' | 'dish' | 'cart' | 'checkout' | 'order'
 type Dish = { menu_id: number | null; name: string; views?: number; carts?: number; cart_percent?: number; attention?: boolean }
+type Source = { source: string; campaign?: string; visitors?: number; sessions?: number; cart_sessions?: number; order_sessions?: number; conversion_percent?: number }
 type Data = {
   online_now?: number
   summary?: Sum
@@ -23,6 +25,8 @@ type Data = {
   dishes?: Dish[]
   devices?: Array<{ device: 'mobile' | 'tablet' | 'desktop'; sessions?: number }>
   langs?: Array<{ lang: 'uz' | 'ru'; sessions?: number }>
+  sources?: Source[]
+  campaigns?: Source[]
 }
 
 export function Visits() {
@@ -48,6 +52,17 @@ export function Visits() {
       <td><b>{pct(d.cart_percent)}</b></td>
     </tr>
   )
+  const sourceRow = (s: Source) => (
+    <tr key={`${s.source}/${s.campaign ?? ''}`} data-source={s.source} data-campaign={s.campaign}>
+      <td><Text as="span" fontWeight="600">{v.sourceNames[s.source] ?? s.source}</Text>{s.campaign && <Text as="span" color="gray.600"> · {s.campaign}</Text>}</td>
+      <td><b>{formatPrice(n(s.sessions))}</b></td>
+      <td>{formatPrice(n(s.visitors))}</td>
+      <td>{formatPrice(n(s.cart_sessions))}</td>
+      <td>{formatPrice(n(s.order_sessions))}</td>
+      <td>{pct(s.conversion_percent)}</td>
+    </tr>
+  )
+  const sourceHead = [v.source, v.sessions, v.people, v.carts, v.orders, v.orderShare]
   return (
     <Stack gap="5">
       <Flex gap="3" align="center" justify="space-between" wrap="wrap">
@@ -69,6 +84,20 @@ export function Visits() {
               <StatTile data-tile="conversion" label={v.ordered} value={pct(now.conversion_percent)} delta={<Delta now={n(now.conversion_percent)} before={was?.conversion_percent} />} hint={v.orderedHint(n(now.order_sessions))} />
               <StatTile data-tile="returning" label={v.returning} value={formatPrice(n(now.returning_visitors))} hint={v.returningHint} />
             </Grid>
+
+            {Boolean(data?.sources?.length) && (
+              <Card p={{ base: '4', md: '6' }} data-sources>
+                <HStack gap="2" fontWeight="700" fontSize="lg" mb="1"><Signpost size={20} /> {v.sources}</HStack>
+                <Text color="gray.600" fontSize="sm" mb="3">{v.sourcesHint}</Text>
+                <Table head={sourceHead} minW="560px">{data!.sources!.map(sourceRow)}</Table>
+                {Boolean(data?.campaigns?.length) && (
+                  <Box mt="6" data-campaigns>
+                    <HStack gap="2" fontWeight="700" mb="3"><Megaphone size={18} /> {v.campaigns}</HStack>
+                    <Table head={sourceHead} minW="560px">{data!.campaigns!.map(sourceRow)}</Table>
+                  </Box>
+                )}
+              </Card>
+            )}
 
             {weak.length > 0 && (
               <Card p={{ base: '4', md: '6' }} bg="yellow.50" borderWidth="1px" borderColor="yellow.300" data-attention>
@@ -127,6 +156,63 @@ export function Visits() {
           </Stack>
         )}
       </Await>
+      <LinkMaker />
     </Stack>
+  )
+}
+
+const PLACES = ['instagram', 'telegram', 'telegram_bot', 'tiktok', 'facebook', 'youtube', 'google_maps', 'yandex_maps', 'qr', 'sms'] as const
+const TARGETS = { home: '', menu: 'menu', booking: 'booking' } as const
+
+/** Ссылка с меткой: по ней отчёт узнаёт, откуда пришёл гость. Ничего не хранит — всё, что нужно, есть в самой ссылке. */
+function LinkMaker() {
+  const { t, lang, say } = usePanel()
+  const v = t.visits
+  const [place, setPlace] = useState<string>('instagram')
+  const [target, setTarget] = useState<keyof typeof TARGETS>('home')
+  const [speak, setSpeak] = useState<'uz' | 'ru'>(lang)
+  const [name, setName] = useState('')
+  const campaign = name.trim().toLowerCase().replace(/[^\p{L}\p{N}_.-]+/gu, '-').replace(/^-+|-+$/g, '')
+  // Главная без языка: сайт сам выберет его по телефону гостя.
+  const path = target === 'home' ? '/' : `/${speak}/${TARGETS[target]}`
+  const link = `${site.url}${path}?${new URLSearchParams({ utm_source: place, ...(campaign ? { utm_campaign: campaign } : {}) })}`
+  const copy = async () => {
+    const ok = await copyText(link)
+    say(ok ? t.copied : v.copyFail, !ok)
+  }
+  return (
+    <Card p={{ base: '4', md: '6' }} data-link-maker>
+      <HStack gap="2" fontWeight="700" fontSize="lg" mb="1"><Link2 size={20} /> {v.link}</HStack>
+      <Text color="gray.600" fontSize="sm" mb="4">{v.linkHint}</Text>
+      <Stack gap="4">
+        <Box>
+          <Text fontWeight="600" mb="2">{v.linkPlace}</Text>
+          <Flex wrap="wrap" gap="2">
+            {PLACES.map((key) => (
+              <Button key={key} type="button" size="sm" rounded="full" variant={place === key ? 'solid' : 'surface'} aria-pressed={place === key} data-place={key} onClick={() => setPlace(key)}>{v.sourceNames[key]}</Button>
+            ))}
+          </Flex>
+        </Box>
+        <Flex gap="4" wrap="wrap" align="end">
+          <Box>
+            <Text fontWeight="600" mb="2">{v.linkTarget}</Text>
+            <Seg size="sm" label={v.linkTarget} value={target} onChange={setTarget} items={(['home', 'menu', 'booking'] as const).map((key) => ({ value: key, label: v.targets[key] }))} />
+          </Box>
+          {target !== 'home' && (
+            <Box>
+              <Text fontWeight="600" mb="2">{v.langs}</Text>
+              <Seg size="sm" label={v.langs} value={speak} onChange={setSpeak} items={(['uz', 'ru'] as const).map((key) => ({ value: key, label: v.langNames[key] }))} />
+            </Box>
+          )}
+        </Flex>
+        <Labeled label={v.linkName} hint={v.linkNameHint} maxW="460px">
+          <Input value={name} maxLength={50} placeholder={v.linkNameExample} onChange={(e) => setName(e.target.value)} data-link-name />
+        </Labeled>
+        <Flex gap="3" align="center" wrap="wrap" p="3" rounded="l2" bg="gray.100">
+          <Text flex="1 1 260px" minW="0" fontWeight="600" wordBreak="break-all" userSelect="all" data-link>{link}</Text>
+          <Button onClick={() => void copy()} data-copy-link><Copy /> {t.copy}</Button>
+        </Flex>
+      </Stack>
+    </Card>
   )
 }

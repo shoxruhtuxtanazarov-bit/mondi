@@ -1,16 +1,43 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { Avatar, Box, Button, CloseButton, Drawer, Flex, Grid, HStack, Input, Portal, Stack, Text } from '@chakra-ui/react'
 import { Armchair, Ban, Bike, CalendarDays, History, Phone, ShieldCheck, ShoppingBag, UserX } from 'lucide-react'
 import { errorText, formatMoment, pages, query, rows, type OrderStatus, type OrderType, type ReservationStatus } from '@/lib/api'
 import { formatPrice, phoneDigits } from '@/lib/format'
-import { prettyPhone, searchTerm, telHref, useLater, useLoad, useOrderFromUrl, usePanel } from './core'
-import { Await, BookingMark, Chips, Empty, Labeled, Mark, Modal, OrderMark, Pager, SearchField, Tap, TypeMark } from './ui'
+import { CustomersReport } from './people'
+import { cafeDay, prettyPhone, searchTerm, telHref, useLater, useLoad, useOrderFromUrl, usePanel } from './core'
+import { Await, BookingMark, Chips, Empty, Labeled, lastDays, Mark, Modal, OrderMark, Pager, Period, SearchField, Seg, Tap, TypeMark } from './ui'
 
 export type Customer = { id: number; phone: string; full_name: string | null; is_blocked?: boolean; block_reason?: string | null; blocked_reason?: string | null; createdAt?: string }
 
+/** Всё о гостях в одном разделе: список с историей и блокировкой, а для админа ещё и отчёт «кто что заказывает». */
 export function Customers() {
+  const { t, me } = usePanel()
+  const [view, setView] = useState<'list' | 'report'>('list')
+  const [range, setRange] = useState(() => ({ from: cafeDay(-29), to: cafeDay() }))
+  // Общий поиск открывает гостя в списке, даже если сейчас открыт отчёт.
+  const wanted = useSearchParams().get('open')
+  useEffect(() => {
+    if (wanted !== null) setView('list')
+  }, [wanted])
+  // Отчёт с суммами backend отдаёт только админам.
+  if (me.role === 'OPERATOR') return <CustomerList />
+  return (
+    <Stack gap="4">
+      <Seg label={t.guestViews.label} value={view} onChange={setView} items={(['list', 'report'] as const).map((key) => ({ value: key, label: t.guestViews[key] }))} />
+      {view === 'list' ? <CustomerList /> : (
+        <>
+          <Period value={range} onChange={setRange} presets={lastDays(t)} />
+          <CustomersReport range={range} />
+        </>
+      )}
+    </Stack>
+  )
+}
+
+function CustomerList() {
   const { t, lang, me, call, say } = usePanel()
   const [text, setText] = useState('')
   const [page, setPage] = useState(1)
