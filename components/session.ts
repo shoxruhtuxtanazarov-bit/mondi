@@ -86,6 +86,38 @@ export function login(again = false): Promise<Session | null> {
 }
 export const useLoginAsk = () => useSyncExternalStore(subscribe, () => ask, () => null)
 
+/* ---------- вход через Telegram: гость уходит со страницы и возвращается ---------- */
+
+/** Что помним, пока гость в Telegram: метку запроса и страницу, на которую его вернуть. */
+export const TG_KEY = 'mondi-tg-login'
+/** Просьба открыть окно входа после возврата: «open» — просто открыть, «failed» — Telegram не сработал. */
+const RESUME_KEY = 'mondi-login-open'
+let note = false
+
+export function askLoginAfterReturn(failed = false) {
+  try {
+    sessionStorage.setItem(RESUME_KEY, failed ? 'failed' : 'open')
+  } catch {
+    /* приватный режим */
+  }
+}
+
+/** Вернулись из Telegram без входа или без имени: открываем окно входа на той же странице. */
+export function resumeLogin() {
+  let wanted: string | null = null
+  try {
+    wanted = sessionStorage.getItem(RESUME_KEY)
+    sessionStorage.removeItem(RESUME_KEY)
+  } catch {
+    /* приватный режим */
+  }
+  if (!wanted) return
+  note = wanted === 'failed'
+  void login().finally(() => (note = false))
+}
+/** Через Telegram войти не вышло: окно входа подскажет войти по коду. */
+export const telegramFailed = () => note
+
 /* ---------- запросы от имени гостя ---------- */
 
 /** Запрос с токеном. Сессия закрыта — забываем её и открываем окно входа. */
@@ -115,11 +147,12 @@ const applyProfile = (me: CustomerProfile) => {
   setSession({ ...s, phone: phoneDigits(me.phone), name: me.full_name ?? '', addresses })
 }
 
+/** Запоминает вход. Возвращает обещание: профиль (имя, адреса) дочитан — кому важно, тот дождётся. */
 export const enter = (token: string, expiresIn: number, customer: { phone: string; full_name: string | null }) => {
   const phone = phoneDigits(customer.phone)
   setSession({ token, expires: Date.now() + expiresIn * 1000, refreshed: Date.now(), phone, name: customer.full_name ?? '', addresses: [] })
   saveCustomer({ phone })
-  void loadProfile().catch(() => {})
+  return loadProfile().catch(() => {})
 }
 
 export const loadProfile = async () => applyProfile(await authed<CustomerProfile>('/customer/me'))

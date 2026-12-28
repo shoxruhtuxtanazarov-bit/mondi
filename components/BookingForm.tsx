@@ -17,6 +17,8 @@ import { authed, login, useAccount, useCountdown } from './session'
 import { Icon } from './ui'
 import { CallInstead, useBotEnabled } from './Verify'
 
+const BOOKING_DRAFT = 'mondi-booking-draft'
+
 /** Бронь столика: день, время, гости. Имя и телефон — из профиля. По желанию — блюда из корзины к приходу. */
 export function BookingForm() {
   const { t, lang } = useI18n()
@@ -38,7 +40,33 @@ export function BookingForm() {
   const [wait, startWait] = useCountdown()
   const busy = useRef(false)
 
-  useEffect(() => setToday(cafeNow().date), [])
+  // Черновик брони живёт до закрытия вкладки: за входом гость уходит в Telegram и возвращается на эту же страницу.
+  const restored = useRef(false)
+  useEffect(() => {
+    const day = cafeNow().date
+    setToday(day)
+    try {
+      const d = JSON.parse(sessionStorage.getItem(BOOKING_DRAFT) || 'null') as { slot?: Slot; comment?: string; table?: PickedTable | null; preorder?: boolean } | null
+      if (d?.slot?.date && d.slot.date >= day) {
+        setSlot(d.slot)
+        setComment(d.comment ?? '')
+        setTable(d.table ?? null)
+        setPreorder(d.preorder !== false)
+      }
+    } catch {
+      /* приватный режим */
+    }
+    restored.current = true
+  }, [])
+  useEffect(() => {
+    if (!restored.current || !slot.date) return
+    try {
+      if (booked) sessionStorage.removeItem(BOOKING_DRAFT)
+      else sessionStorage.setItem(BOOKING_DRAFT, JSON.stringify({ slot, comment, table, preorder }))
+    } catch {
+      /* приватный режим */
+    }
+  }, [slot, comment, table, preorder, booked])
 
   // То, что закончилось, к приходу не приготовят: в предзаказ берём только доступное.
   const food = cart.items.filter((x) => live?.get(x.id)?.available !== false)

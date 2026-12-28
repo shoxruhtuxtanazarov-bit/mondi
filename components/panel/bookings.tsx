@@ -148,21 +148,26 @@ function Booking({ booking: r, onSeat, onStatus, onCancel, onOrder }: { booking:
       {r.staff_note && <HStack align="start" gap="2" color="gray.600"><Box mt="0.5" flex="none"><StickyNote size={15} /></Box> {r.staff_note}</HStack>}
       {r.order_id && <Button variant="surface" justifyContent="flex-start" onClick={() => onOrder(r.order_id!)}><ReceiptText /> {t.preorder} № {r.order_id}</Button>}
       {live && (
-        <Flex wrap="wrap" gap="2">
-          {r.status === 'pending' ? (
-            <Button flex="1" onClick={() => onSeat(true)}><Check /> {t.bookingAct.confirmed}</Button>
-          ) : r.status === 'seated' ? (
-            // Гость сидит: остаётся только освободить стол, когда он уйдёт.
-            <Button flex="1" colorPalette="green" data-free loading={busy} onClick={() => set('completed')}><DoorOpen /> {t.bookingAct.completed}</Button>
-          ) : (
-            <>
-              <Button flex="1 0 auto" colorPalette="green" data-arrived loading={busy} onClick={() => set('seated')}><UserCheck /> {t.bookingAct.seated}</Button>
-              <Button flex="1 0 auto" variant="surface" colorPalette="gray" disabled={busy} onClick={() => set('no_show')}><UserX /> {t.bookingAct.no_show}</Button>
-            </>
-          )}
-          <Button variant="surface" px="3" aria-label={t.editBooking} title={t.editBooking} onClick={() => onSeat(false)}><Pencil /></Button>
-          {r.status !== 'seated' && <Button variant="surface" colorPalette="red" px="3" aria-label={t.bookingAct.cancelled} title={t.bookingAct.cancelled} onClick={onCancel}><Ban /></Button>}
-        </Flex>
+        // Две строки: сверху главное действие, снизу «изменить» и «отменить». Так ни одна кнопка не повисает одна на отдельной строке.
+        <Stack gap="2" data-booking-actions>
+          <Flex gap="2">
+            {r.status === 'pending' ? (
+              <Button flex="1" minW="0" onClick={() => onSeat(true)}><Check /> {t.bookingAct.confirmed}</Button>
+            ) : r.status === 'seated' ? (
+              // Гость сидит: остаётся только освободить стол, когда он уйдёт.
+              <Button flex="1" minW="0" colorPalette="green" data-free loading={busy} onClick={() => set('completed')}><DoorOpen /> {t.bookingAct.completed}</Button>
+            ) : (
+              <>
+                <Button flex="1.4 1 0" minW="0" px="3" colorPalette="green" data-arrived loading={busy} onClick={() => set('seated')}><UserCheck /> {t.bookingAct.seated}</Button>
+                <Button flex="1 1 0" minW="0" px="3" variant="surface" colorPalette="gray" disabled={busy} onClick={() => set('no_show')}><UserX /> {t.bookingAct.no_show}</Button>
+              </>
+            )}
+          </Flex>
+          <Flex gap="2">
+            <Button flex="1 1 0" minW="0" size="sm" variant="surface" data-edit-booking onClick={() => onSeat(false)}><Pencil /> {t.editBooking}</Button>
+            {r.status !== 'seated' && <Button flex="1 1 0" minW="0" size="sm" variant="surface" colorPalette="red" data-cancel-booking onClick={onCancel}><Ban /> {t.bookingAct.cancelled}</Button>}
+          </Flex>
+        </Stack>
       )}
     </Card>
   )

@@ -1,10 +1,11 @@
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 import Link from 'next/link'
 import { fontClass } from '@/lib/fonts'
 import { getDict } from '@/lib/i18n'
 import './globals.css'
 
 export const metadata: Metadata = { title: '404 | Mondi Cafe', robots: { index: false } }
+export const viewport: Viewport = { colorScheme: 'only light' }
 
 export default function GlobalNotFound() {
   const ru = getDict('ru')

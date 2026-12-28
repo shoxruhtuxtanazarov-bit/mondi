@@ -1,5 +1,7 @@
 /* ---------- основа ---------- */
 :root {
+  /* Сайт всегда светлый: при тёмной теме телефона браузер не должен перекрашивать его сам. */
+  color-scheme: only light;
   --teal: #0093b5;
   --teal-strong: #007a97;
   --teal-deep: #00586e;
@@ -423,7 +425,7 @@ textarea.input { resize: vertical; line-height: 1.45; }
 .chip--date input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
 .chip--date:focus-within { outline: 3px solid var(--warm); outline-offset: 2px; }
 .chip--skeleton { min-height: 68px; border-color: transparent; background: var(--tint); border-radius: var(--radius-s); }
-.chips--times { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); min-height: 148px; align-content: start; }
+.chips--times { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); align-content: start; }
 .chips--times .chip { padding-inline: 6px; }
 .chips--guests { display: grid; grid-template-columns: repeat(8, 1fr); }
 .chips--guests .chip { padding-inline: 0; }
@@ -649,6 +651,24 @@ html:has(dialog[open]) { overflow: hidden; }
 .verify__steps { display: grid; gap: 10px; counter-reset: step; }
 .verify__steps li { counter-increment: step; display: flex; gap: 12px; align-items: flex-start; }
 .verify__steps li::before { content: counter(step); width: 26px; height: 26px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--tint); color: var(--teal-strong); font-weight: 600; font-size: 0.9rem; }
+/* Вход через Telegram: самая заметная кнопка окна, под ней «или» и вход по коду. */
+.verify__tg { display: grid; gap: 8px; }
+.verify__tg small { color: var(--ink-soft); font-size: 0.9rem; text-align: center; }
+.btn--telegram { background: #1f8fd0; color: #fff; }
+.btn--telegram:hover { background: #1a7dba; }
+.btn--telegram:disabled { opacity: 0.7; }
+.verify__or { display: flex; align-items: center; gap: 14px; color: var(--ink-soft); font-size: 0.92rem; }
+.verify__or::before, .verify__or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.verify > .verify__note { padding: 12px 14px; border-radius: var(--radius-s); background: #fff1e3; color: #7a3d06; }
+/* Страница, на которую Telegram возвращает гостя: пара секунд ожидания или понятная ошибка. */
+.tg-return { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--page); }
+.tg-return__box { width: min(100%, 420px); display: grid; gap: 18px; justify-items: center; text-align: center; padding: 34px 26px; border-radius: var(--radius); background: var(--card); box-shadow: 0 18px 50px rgba(6, 48, 61, 0.1); }
+.tg-return__box .logo__mark { width: 132px; }
+.tg-return__box p { color: var(--ink-soft); }
+.tg-return__box .btn { width: 100%; }
+.tg-return__spin { width: 38px; height: 38px; border-radius: 50%; border: 3px solid var(--tint); border-top-color: var(--teal); animation: tg-spin 0.9s linear infinite; }
+@keyframes tg-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tg-return__spin { animation-duration: 2.4s; } }
 .verify__foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 18px; }
 .link-btn:disabled { color: var(--ink-soft); cursor: default; text-decoration: none; }
 .link-btn--danger { color: var(--error); }
@@ -891,11 +911,18 @@ html:has(dialog[open]) { overflow: hidden; }
 
   .day { height: 400vh; }
   .day__title { top: 84px; }
-  .day__slot { grid-template-columns: 1fr; grid-template-rows: 46% 1fr; align-items: start; padding-top: 118px; padding-bottom: calc(var(--dock) + 96px); }
-  .day__plates { order: -1; }
-  .plate--1 { width: min(62%, 32vh); left: 20%; top: 8%; }
-  .plate--2 { width: min(34%, 17vh); left: 0; top: 50%; }
-  .plate--3 { width: min(30%, 15vh); right: 2%; top: 13%; }
+  /* Тарелкам — верхняя часть экрана, но не больше, чем остаётся над текстом: на низком экране они уменьшаются, а не наезжают на время. */
+  .day__slot { grid-template-columns: 1fr; grid-template-rows: minmax(0, 54%) auto; align-content: start; align-items: start; padding-top: 118px; padding-bottom: calc(var(--dock) + 96px); }
+  .day__plates { order: -1; container-type: size; }
+  .plate--1 { width: min(62%, 26vh); left: 20%; top: 4%; }
+  .plate--2 { width: min(34%, 14vh); left: 0; top: 46%; }
+  .plate--3 { width: min(30%, 12vh); right: 2%; top: 10%; }
+  /* Размер считаем от высоты самого ряда тарелок (cqh), а не экрана: так они всегда помещаются в свой ряд. */
+  @supports (width: 1cqh) {
+    .plate--1 { width: min(62cqw, 82cqh); }
+    .plate--2 { width: min(34cqw, 44cqh); }
+    .plate--3 { width: min(30cqw, 40cqh); }
+  }
   .plate { box-shadow: 0 24px 40px -18px rgba(6, 30, 40, 0.5), 0 0 0 6px rgba(255, 255, 255, 0.92); }
   .day__text time { font-size: clamp(3.6rem, 19vw, 6rem); }
   .day__text h3 { margin: 6px 0 4px; }
@@ -925,7 +952,9 @@ html:has(dialog[open]) { overflow: hidden; }
   .booking__card { border-radius: 26px; padding: 20px 16px; }
 
   .chips--scroll { grid-template-columns: repeat(4, 1fr); }
-  .chips--times { grid-template-columns: repeat(4, 1fr); }
+  /* Все 33 времени видны сразу: пять в ряд, чтобы список не растягивал форму. */
+  .chips--times { grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .chips--times .chip { padding-inline: 2px; font-size: 0.96rem; font-variant-numeric: tabular-nums; }
   .chip--day { min-height: 60px; }
   .contacts__grid { grid-template-columns: 1fr; }
   .contacts__maps .btn { flex: 1 1 auto; }

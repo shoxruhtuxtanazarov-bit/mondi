@@ -7,7 +7,7 @@ import { site } from '@/lib/site'
 import { useI18n } from './app'
 import { Field, loadCustomer, PhoneInput } from './fields'
 import { Modal } from './Modal'
-import { enter, getSession, saveName, useCountdown, useLoginAsk, useSession } from './session'
+import { enter, getSession, saveName, telegramFailed, TG_KEY, useCountdown, useLoginAsk, useSession } from './session'
 import { Icon } from './ui'
 
 const CODE_LENGTH = 5
@@ -38,19 +38,68 @@ function savePending(p: Pending | null) {
   }
 }
 
-/** Включён ли бот с кодами. null — ещё не знаем или не дозвонились до backend. */
-export function useBotEnabled() {
-  const [enabled, setEnabled] = useState<boolean | null>(null)
+type Telegram = { enabled: boolean | null; login: boolean }
+
+/**
+ * Что умеет бот. enabled: приходят ли коды (null — ещё не знаем или не дозвонились до backend).
+ * login: можно ли войти одной кнопкой, без кода.
+ */
+export function useTelegram(): Telegram {
+  const [state, setState] = useState<Telegram>({ enabled: null, login: false })
   useEffect(() => {
     let live = true
-    api<{ enabled: boolean }>('/customer/telegram')
-      .then((r) => live && setEnabled(r.enabled !== false))
+    api<{ enabled?: boolean; login_enabled?: boolean }>('/customer/telegram')
+      .then((r) => live && setState({ enabled: r.enabled !== false, login: r.login_enabled === true }))
       .catch(() => {})
     return () => {
       live = false
     }
   }, [])
-  return enabled
+  return state
+}
+export const useBotEnabled = () => useTelegram().enabled
+
+/**
+ * Вход одной кнопкой: гость уходит в Telegram, нажимает «Разрешить» и возвращается на страницу /auth/telegram.
+ * Корзина лежит в localStorage, черновики заказа и брони — в sessionStorage, поэтому уход со страницы их не теряет.
+ */
+function TelegramLogin() {
+  const { t, lang } = useI18n()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  // Гость вернулся кнопкой «назад»: страница достаётся из памяти браузера, кнопку надо разблокировать.
+  useEffect(() => {
+    const back = () => setBusy(false)
+    window.addEventListener('pageshow', back)
+    return () => window.removeEventListener('pageshow', back)
+  }, [])
+  const start = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const r = await api<{ url: string; state: string }>('/customer/telegram/start', { method: 'POST' })
+      if (!/^https?:\/\//.test(r.url) || !r.state) throw new ApiError(500, '')
+      // Без этой записи страница возврата не поверит ответу Telegram, поэтому при закрытом хранилище не уходим.
+      sessionStorage.setItem(TG_KEY, JSON.stringify({ state: r.state, back: location.pathname + location.search }))
+      location.assign(r.url)
+    } catch (err) {
+      setError(err instanceof ApiError ? errorText(err, lang) : t.verify.tgFail)
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="verify__tg">
+      <button type="button" className="btn btn--telegram btn--wide btn--big" data-tg-login disabled={busy} onClick={start}>
+        <Icon name="telegram" size={22} />
+        {busy ? t.verify.tgOpening : t.verify.tgLogin}
+      </button>
+      {error ? (
+        <small className="field__error" role="alert">{error}</small>
+      ) : (
+        <small>{t.verify.tgHint}</small>
+      )}
+    </div>
+  )
 }
 
 /** Бот с кодами выключен: онлайн-заказ невозможен, поэтому честно даём телефон. */
@@ -67,9 +116,11 @@ export function CallInstead() {
   )
 }
 
-/** Телефон → код из Telegram. */
+/** Телефон → код из Telegram. Если бот умеет вход одной кнопкой, она стоит первой, а код остаётся запасным способом. */
 function CodeSteps() {
   const { t, lang } = useI18n()
+  const telegram = useTelegram()
+  const failed = telegramFailed()
   const [phone, setPhone] = useState(() => loadCustomer().phone ?? '')
   const [pending, setPending] = useState<Pending | null>(null)
   const [code, setCode] = useState('')
@@ -125,7 +176,7 @@ function CodeSteps() {
     try {
       const r = await api<VerifyReply>('/customer/otp/verify', { method: 'POST', body: { phone: `+998${pending.phone}`, code: value } })
       savePending(null)
-      enter(r.customer_token, r.expires_in, r.customer)
+      void enter(r.customer_token, r.expires_in, r.customer)
     } catch (err) {
       setError(errorText(err, lang))
       setCode('')
@@ -146,11 +197,18 @@ function CodeSteps() {
     }
     return (
       <form className="verify" onSubmit={submit} noValidate>
+        {failed && <p className="verify__note" role="status">{t.verify.tgFailed}</p>}
+        {telegram.login && (
+          <>
+            <TelegramLogin />
+            <span className="verify__or">{t.verify.or}</span>
+          </>
+        )}
         <p>{t.verify.why}</p>
         <Field label={t.order.phone} error={error || false}>
           <PhoneInput value={phone} onChange={(v) => (setPhone(v), setError(''))} />
         </Field>
-        <button className="btn btn--primary btn--wide btn--big" disabled={busy || wait > 0}>
+        <button className={`btn ${telegram.login ? 'btn--quiet' : 'btn--primary'} btn--wide btn--big`} disabled={busy || wait > 0}>
           {busy ? t.verify.sending : wait > 0 ? t.verify.wait(wait) : t.verify.send}
         </button>
       </form>

@@ -8,7 +8,7 @@ import { formatPrice, phoneDigits } from '@/lib/format'
 import { prettyPhone, searchTerm, telHref, useLater, useLoad, useOrderFromUrl, usePanel } from './core'
 import { Await, BookingMark, Chips, Empty, Labeled, Mark, Modal, OrderMark, Pager, SearchField, Tap, TypeMark } from './ui'
 
-type Customer = { id: number; phone: string; full_name: string | null; is_blocked?: boolean; block_reason?: string | null; blocked_reason?: string | null; createdAt?: string }
+export type Customer = { id: number; phone: string; full_name: string | null; is_blocked?: boolean; block_reason?: string | null; blocked_reason?: string | null; createdAt?: string }
 
 export function Customers() {
   const { t, lang, me, call, say } = usePanel()
@@ -81,7 +81,7 @@ type History = { summary?: Partial<Record<'all' | Kind | 'spent', number>>; reco
 const KINDS: Kind[] = ['delivery', 'pickup', 'dine_in', 'booking']
 const KIND_ICON: Record<Kind, typeof Bike> = { delivery: Bike, pickup: ShoppingBag, dine_in: Armchair, booking: CalendarDays }
 
-function CustomerDrawer({ customer: c, canBlock, onClose, onBlock }: { customer: Customer; canBlock: boolean; onClose: () => void; onBlock: () => void }) {
+export function CustomerDrawer({ customer: c, canBlock, onClose, onBlock }: { customer: Customer; canBlock: boolean; onClose: () => void; onBlock: () => void }) {
   const { t, lang, call, openOrder } = usePanel()
   const h = t.guestLog
   const [open, setOpen] = useState(true)

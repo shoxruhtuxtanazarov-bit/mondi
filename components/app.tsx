@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation'
 import { MotionConfig } from 'motion/react'
 import { getDict, type Dict, type Locale } from '@/lib/i18n'
 import { CartProvider } from './cart'
-import { refreshSession, useLoginAsk } from './session'
+import { refreshSession, resumeLogin, useLoginAsk } from './session'
 import type { Season } from '@/lib/season'
 import { track } from '@/lib/track'
 import { SeasonProvider } from './season'
@@ -77,7 +77,10 @@ function VisitCounter() {
 /** Следит за входом на всех страницах: продлевает его и показывает окно, когда оно нужно. */
 function SessionKeeper() {
   const ask = useLoginAsk()
-  useEffect(() => void refreshSession(), [])
+  useEffect(() => {
+    void refreshSession()
+    resumeLogin()
+  }, [])
   return ask && <LoginDialog />
 }
 

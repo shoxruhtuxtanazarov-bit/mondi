@@ -5,7 +5,7 @@ import { motion } from 'motion/react'
 import { formatPhone, phoneDigits } from '@/lib/format'
 import { site } from '@/lib/site'
 import { useI18n } from './app'
-import { EASE, Icon, Segmented } from './ui'
+import { EASE, Icon } from './ui'
 
 /* ---------- запоминаем гостя ---------- */
 
@@ -76,18 +76,9 @@ const toTime = (minutes: number) => `${pad(Math.floor(minutes / 60))}:${pad(minu
 // Столик можно занять с открытия и не позже чем за час до закрытия, шаг — полчаса.
 const FIRST_SLOT = site.hours.open * 60
 const LAST_SLOT = site.hours.close * 60 - 60
-const PERIODS = [
-  { key: 'morning', from: FIRST_SLOT, to: 12 * 60 },
-  { key: 'day', from: 12 * 60, to: 17 * 60 },
-  { key: 'evening', from: 17 * 60, to: LAST_SLOT + 30 },
-] as const
-type PeriodKey = (typeof PERIODS)[number]['key']
-const periodOf = (minutes: number): PeriodKey => PERIODS.find((p) => minutes < p.to)?.key ?? 'evening'
-
-const PERIOD_LABELS: Record<'ru' | 'uz', Record<PeriodKey, string>> = {
-  ru: { morning: 'Утро', day: 'День', evening: 'Вечер' },
-  uz: { morning: 'Tong', day: 'Kunduzi', evening: 'Kechqurun' },
-}
+// Все времена одним списком: с открытия и до последнего часа, ничего не спрятано за вкладками.
+const SLOTS: number[] = []
+for (let m = FIRST_SLOT; m <= LAST_SLOT; m += 30) SLOTS.push(m)
 
 export type Slot = { date: string; time: string; guests: number }
 
@@ -125,10 +116,9 @@ export function SlotPicker({
   maxDays?: number
   lead?: number
 }) {
-  const { t, lang } = useI18n()
+  const { t } = useI18n()
   const label = useDateLabel()
   const [now, setNow] = useState<{ date: string; minutes: number } | null>(null)
-  const [period, setPeriod] = useState<PeriodKey>('evening')
 
   // «Сегодня» знает только браузер гостя, поэтому дни считаем после загрузки страницы.
   useEffect(() => {
@@ -139,17 +129,12 @@ export function SlotPicker({
     const lateToday = earliest > LAST_SLOT
     const date = lateToday ? addDays(current.date, 1) : current.date
     const preferred = lateToday ? 19 * 60 : Math.max(earliest, Math.min(19 * 60, LAST_SLOT))
-    const [h, m] = value.time.split(':').map(Number)
-    setPeriod(periodOf(value.time ? h * 60 + m : preferred))
     if (!value.date) onChange({ ...value, date, time: toTime(preferred) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const days = useMemo(() => (now ? Array.from({ length: 7 }, (_, i) => addDays(now.date, i)) : []), [now])
   const earliest = now && value.date === now.date ? now.minutes + lead : 0
-  const active = PERIODS.find((p) => p.key === period) ?? PERIODS[2]
-  const slots = []
-  for (let m = active.from; m < active.to && m <= LAST_SLOT; m += 30) slots.push(m)
   const customDate = Boolean(value.date) && !days.includes(value.date)
 
   const pickDate = (date: string) => {
@@ -193,9 +178,8 @@ export function SlotPicker({
         <span className="field__label">
           <Icon name="clock" size={16} /> {t.booking.time}
         </span>
-        <Segmented name="period" value={period} onChange={setPeriod} options={PERIODS.map((p) => ({ key: p.key, label: PERIOD_LABELS[lang][p.key] }))} />
         <div className="chips chips--times">
-          {slots.map((m) => {
+          {SLOTS.map((m) => {
             const time = toTime(m)
             return (
               <button key={m} type="button" className={`chip ${value.time === time ? 'is-active' : ''}`} aria-pressed={value.time === time} disabled={m < earliest} onClick={() => onChange({ ...value, time })}>

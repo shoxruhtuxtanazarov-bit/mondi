@@ -104,6 +104,8 @@ function staffSession(s) {
 const now = () => new Date().toISOString()
 const customers = []
 const otps = new Map()
+const tgLogins = new Map() // state → { site, until }
+const tgCodes = new Map() // code → { state, who, until }
 const customerTokens = new Map() // token → { id, customer, user_agent, created_at, last_used_at }
 const staffTokens = new Map()
 const orders = []
@@ -623,6 +625,95 @@ function analytics(q) {
     customers: { total: people.length, new: fresh, returning: people.length - fresh },
   }
 }
+// Гости (ТЗ 10, B12): кто, что, как и откуда заказывал. spent и revenue — блюда в выполненных заказах, без доставки.
+function customerReport(q) {
+  const p = period(q, 30)
+  const type = q.get('type')
+  if (type && !['delivery', 'pickup', 'dine_in'].includes(type)) fail(400, 'type: delivery, pickup, dine_in')
+  const sort = q.get('sort') || 'spent'
+  if (!['spent', 'orders', 'last'].includes(sort)) fail(400, 'sort: spent, orders, last')
+  const list = orders.filter((o) => within(o.createdAt, p) && (!type || o.type === type))
+  const alive = list.filter((o) => o.status !== 'cancelled')
+  const done = (o) => o.status === 'delivered'
+  const group = (key) => {
+    const map = new Map()
+    for (const o of list) { const row = map.get(o[key]) ?? map.set(o[key], { key: o[key], orders: 0, revenue: 0 }).get(o[key]); row.orders += 1; if (done(o)) row.revenue += o.items_total }
+    return [...map.values()].sort((a, b) => b.orders - a.orders)
+  }
+  // Точки в пределах ~500 м считаются одним местом.
+  const cell = (o) => `${Math.round(o.lat / 0.0045)}:${Math.round(o.lng / 0.006)}`
+  const places = new Map()
+  for (const o of alive) {
+    if (o.type !== 'delivery' || !Number.isFinite(o.lat)) continue
+    const row = places.get(cell(o)) ?? places.set(cell(o), { lat: o.lat, lng: o.lng, address: o.address, orders: 0, people: new Set(), revenue: 0 }).get(cell(o))
+    row.orders += 1; row.people.add(o.customer_id); if (done(o)) row.revenue += o.items_total
+  }
+  const people = new Map()
+  for (const o of list) {
+    const row = people.get(o.customer_id) ?? people.set(o.customer_id, { customer_id: o.customer_id ?? null, full_name: o.customer_name ?? null, phone: o.customer_phone, list: [] }).get(o.customer_id)
+    row.list.push(o)
+  }
+  const most = (values) => { const n = new Map(); for (const v of values) n.set(v, (n.get(v) ?? 0) + 1); return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null }
+  const needle = (q.get('q') ?? '').trim().toLowerCase()
+  const records = [...people.values()].map((x) => {
+    const ok = x.list.filter(done)
+    const spent = ok.reduce((n, o) => n + o.items_total, 0)
+    const dishes = new Map()
+    for (const o of x.list.filter((o) => o.status !== 'cancelled')) for (const i of o.items) dishes.set(i.name, (dishes.get(i.name) ?? 0) + i.quantity)
+    const times = x.list.map((o) => o.createdAt).sort()
+    const count = (k) => x.list.filter((o) => o.type === k).length
+    return {
+      customer_id: x.customer_id, full_name: x.full_name, phone: x.phone, orders: x.list.length, delivered: ok.length, cancelled: x.list.filter((o) => o.status === 'cancelled').length,
+      spent, average_check: ok.length ? Math.round(spent / ok.length) : 0, types: { delivery: count('delivery'), pickup: count('pickup'), dine_in: count('dine_in') },
+      payment_method: most(x.list.map((o) => o.payment_method)), last_address: x.list.find((o) => o.address)?.address ?? null,
+      first_order_at: times[0], last_order_at: times.at(-1),
+      top_dishes: [...dishes.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, quantity]) => ({ name, quantity })),
+    }
+  }).filter((r) => !needle || `${r.full_name ?? ''} ${r.phone}`.toLowerCase().includes(needle))
+    .sort((a, b) => (sort === 'orders' ? b.orders - a.orders : sort === 'last' ? b.last_order_at.localeCompare(a.last_order_at) : b.spent - a.spent) || b.orders - a.orders)
+  const page = paged(records, q, 10)
+  // Верхние блоки от поиска q не зависят.
+  page.data = { types: group('type'), payments: group('payment_method'), places: [...places.values()].sort((a, b) => b.orders - a.orders).slice(0, 20).map(({ people: who, ...x }) => ({ ...x, customers: who.size })), ...page.data }
+  return page
+}
+
+// Пришедшие в кафе (ТЗ 10, B13): столы, которые оператор отметил «Гость за столом» или «Гость пришёл».
+// Прошлые дни на стенде придуманы, сегодняшний день считается по настоящим броням стенда.
+const pastVisits = []
+{
+  let seed = 7
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  for (let back = 1; back <= 45; back++) {
+    if (back % 9 === 0) continue // день без гостей: в отчёте он всё равно должен быть
+    const date = addDays(cafeDate(now()), -back)
+    for (let i = 0, n = 3 + Math.floor(rnd() * 9); i < n; i++) pastVisits.push({ date, hour: 9 + Math.floor(rnd() * 13), guests: 1 + Math.floor(rnd() * 6), booking: rnd() < 0.25, no_show: rnd() < 0.06 })
+  }
+}
+function guestReport(q) {
+  const p = period(q, 30)
+  const rowsOf = (range) => [
+    ...pastVisits.filter((v) => v.date >= range.from && v.date <= range.to),
+    ...reservations.filter((r) => ['seated', 'completed', 'no_show'].includes(r.status) && within(r.reserved_at, range))
+      .map((r) => ({ date: cafeDate(r.reserved_at), hour: cafeHour(r.reserved_at), guests: r.guests, booking: !(r.walk_in ?? (r.source === 'staff' && r.status === 'seated')), no_show: r.status === 'no_show' })),
+  ]
+  const sum = (list) => {
+    const came = list.filter((v) => !v.no_show)
+    const g = (l) => l.reduce((n, v) => n + v.guests, 0)
+    const booked = came.filter((v) => v.booking)
+    const walk = came.filter((v) => !v.booking)
+    return { parties: came.length, guests: g(came), booking: booked.length, booking_guests: g(booked), walk_in: walk.length, walk_in_guests: g(walk), no_show: list.length - came.length }
+  }
+  const cur = rowsOf(p)
+  const daily = p.list.map((date) => ({ date, ...sum(cur.filter((v) => v.date === date)), pickup_orders: orders.filter((o) => o.type === 'pickup' && o.status === 'delivered' && cafeDate(o.createdAt) === date).length, dine_in_orders: orders.filter((o) => o.type === 'dine_in' && o.status === 'delivered' && cafeDate(o.createdAt) === date).length }))
+  const total = sum(cur)
+  const best = [...daily].sort((a, b) => b.guests - a.guests)[0]
+  return {
+    summary: { ...total, average_guests_per_day: round1(total.guests / p.days), best_day: best?.guests ? { date: best.date, guests: best.guests } : null },
+    previous: sum(rowsOf(p.before)),
+    daily,
+    hours: Array.from({ length: 24 }, (_, hour) => { const at = cur.filter((v) => !v.no_show && v.hour === hour); return { hour, parties: at.length, guests: at.reduce((n, v) => n + v.guests, 0) } }),
+  }
+}
 // Файл для Excel: в начале знак BOM, иначе Excel портит кириллицу. Имени, телефона и адреса гостя в файле нет.
 function exportCsv(q) {
   const p = period(q, 1)
@@ -650,6 +741,8 @@ const routes = [
   ['GET', '/staff/visits/stats', (c) => { staffOf(c.req, ...ADMINS); return visitStats(c.q) }],
   ['GET', '/staff/orders/analytics', (c) => { staffOf(c.req, ...ADMINS); return analytics(c.q) }],
   ['GET', '/staff/orders/export', (c) => { staffOf(c.req, ...ADMINS); return exportCsv(c.q) }],
+  ['GET', '/staff/orders/analytics/customers', (c) => { staffOf(c.req, ...ADMINS); return customerReport(c.q) }],
+  ['GET', '/staff/orders/analytics/guests', (c) => { staffOf(c.req, ...ADMINS); return guestReport(c.q) }],
   ['GET', '/menu', () => menu.filter(onSale).map(dishView)],
   ['GET', '/category', () => categories.filter((c) => !c.is_archived)],
   ['GET', '/menu/archive', (c) => { staffOf(c.req, ...ADMINS); return { categories: categories.filter((x) => x.is_archived), menu: menu.filter((d) => !onSale(d)).map(dishView) } }],
@@ -667,7 +760,49 @@ const routes = [
   ['PUT', '/category/:id', (c) => { staffOf(c.req, ...ADMINS); return Object.assign(find(categories, c.p.id, 'Topilmadi'), categoryFields(c.body)) }],
   ['DELETE', '/category/:id', (c) => { staffOf(c.req, ...ADMINS); categories.splice(categories.indexOf(find(categories, c.p.id, 'Topilmadi')), 1); return { message: 'ok' } }],
 
-  ['GET', '/customer/telegram', () => (process.env.NO_BOT ? { enabled: false, bot_url: null } : { enabled: true, bot_url: 'https://t.me/mondi_test_bot?start=verify' })],
+  // NO_TG_LOGIN=1 — backend, где входа одной кнопкой ещё нет: на сайте остаётся только код.
+  ['GET', '/customer/telegram', () => (process.env.NO_BOT ? { enabled: false, bot_url: null, login_enabled: false } : { enabled: true, bot_url: 'https://t.me/mondi_test_bot?start=verify', login_enabled: !process.env.NO_TG_LOGIN })],
+  // Вход через Telegram (ТЗ 10, A1). Настоящий Telegram стенд заменяет своей страницей с кнопками «Разрешить» и «Отклонить».
+  ['POST', '/customer/telegram/start', (c) => {
+    if (process.env.NO_TG_LOGIN) fail(503, 'Telegram orqali kirish vaqtincha ishlamayapti')
+    dto(c.body, [])
+    const state = `mjp${token()}`
+    const site = c.req.headers.origin ?? 'http://localhost:5195'
+    tgLogins.set(state, { site, until: Date.now() + 900_000, code: null })
+    return { url: `http://localhost:${PORT}/api/mock/telegram?state=${state}`, state, expires_in: 900 }
+  }],
+  ['GET', '/mock/telegram', (c) => {
+    const state = c.q.get('state') ?? ''
+    const ask = tgLogins.get(state)
+    if (!ask || ask.until < Date.now()) return new Raw(400, { 'Content-Type': 'text/html; charset=utf-8' }, '<h1>Havola eskirgan</h1>')
+    const back = `${ask.site}/auth/telegram`
+    const link = (who) => { const code = `tg${token()}`; tgCodes.set(code, { state, who, until: Date.now() + 300_000 }); return `${back}?code=${code}&state=${state}` }
+    const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Telegram (стенд)</title>
+<body style="font:17px system-ui;max-width:420px;margin:60px auto;padding:0 20px;display:grid;gap:14px">
+<h1 style="font-size:22px">Telegram (тестовый стенд)</h1><p>Mondi Cafe просит подтвердить, что это вы.</p>
+<a data-allow="known" href="${link('known')}">Разрешить (гость с именем)</a>
+<a data-allow="new" href="${link('new')}">Разрешить (новый гость без имени)</a>
+<a data-allow="bad" href="${back}?code=tg-wrong&state=${state}">Разрешить, но код испорчен (400)</a>
+<a data-allow="foreign" href="${back}?code=${'x'}&state=mjp-foreign">Чужая ссылка (метка не совпадает)</a>
+<a data-deny href="${back}?error=access_denied&state=${state}">Отклонить</a></body>`
+    return new Raw(200, { 'Content-Type': 'text/html; charset=utf-8' }, html)
+  }],
+  ['POST', '/customer/telegram/finish', (c) => {
+    const { code, state } = dto(c.body, ['code', 'state'])
+    const ask = tgLogins.get(state)
+    const got = tgCodes.get(code)
+    // Код одноразовый: второй раз тем же кодом не войти.
+    tgCodes.delete(code)
+    if (!ask || ask.until < Date.now() || !got || got.state !== state || got.until < Date.now()) fail(400, 'Telegram orqali kirish muddati tugagan. Qaytadan urinib ko‘ring.')
+    tgLogins.delete(state)
+    const number = got.who === 'known' ? '+998901112233' : '+998907770011'
+    let customer = customers.find((x) => x.phone === number)
+    if (!customer) customers.push((customer = { id: id(), phone: number, full_name: null, is_blocked: false, createdAt: now() }))
+    if (customer.is_blocked) fail(403, BLOCKED)
+    const t = `cust.${token()}`
+    customerTokens.set(t, { id: id(), customer, user_agent: c.req.headers['user-agent'] ?? null, created_at: now(), last_used_at: now() })
+    return { customer_token: t, expires_in: 2592000, customer: { id: customer.id, phone: number, full_name: customer.full_name }, telegram_name: got.who === 'known' ? 'Ali' : 'Sardor Telegram' }
+  }],
   ['POST', '/customer/otp/request', (c) => {
     const number = phone(dto(c.body, ['phone']).phone)
     const last = otps.get(number)
@@ -783,7 +918,7 @@ const routes = [
     if (b.guests !== undefined && (!Number.isInteger(b.guests) || b.guests < 1 || b.guests > 50)) fail(400, ['guests: 1–50'])
     const at = b.reserved_at ?? now()
     tableFree(found.table.id, at, b.force === true)
-    const r = { id: id(), status: b.reserved_at ? 'confirmed' : 'seated', reserved_at: at, guests: b.guests ?? found.table.seats, comment: null, table_id: null, table: null, table_label: null, staff_note: b.staff_note ?? null, order_id: null, source: 'staff', created_by: actor(me), seated_by: b.reserved_at ? null : actor(me), customer_id: null, customer_name: b.full_name ?? 'Mehmon', customer_phone: b.phone ? phone(b.phone) : '', by_staff: true }
+    const r = { id: id(), walk_in: !b.reserved_at, status: b.reserved_at ? 'confirmed' : 'seated', reserved_at: at, guests: b.guests ?? found.table.seats, comment: null, table_id: null, table: null, table_label: null, staff_note: b.staff_note ?? null, order_id: null, source: 'staff', created_by: actor(me), seated_by: b.reserved_at ? null : actor(me), customer_id: null, customer_name: b.full_name ?? 'Mehmon', customer_phone: b.phone ? phone(b.phone) : '', by_staff: true }
     Object.assign(r, { table_id: found.table.id, table: { id: found.table.id, label: found.table.label, seats: found.table.seats, hall_id: found.hall.id, hall_name: found.hall.name }, table_label: `${found.hall.name} · ${found.table.label}` })
     reservations.unshift(r)
     return { message: 'Reservation created', reservation: r }

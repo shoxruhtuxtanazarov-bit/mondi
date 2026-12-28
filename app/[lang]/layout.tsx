@@ -15,10 +15,13 @@ import '../globals.css'
 export const revalidate = 300
 export const generateStaticParams = () => locales.map((lang) => ({ lang }))
 
-/** Цвет строки браузера на телефоне идёт за темой: зимой синий, на Навруз зелёный. */
+/**
+ * Цвет строки браузера на телефоне идёт за темой: зимой синий, на Навруз зелёный.
+ * colorScheme: сайт всегда светлый. Без этого браузер при тёмной теме телефона сам перекрашивает страницу в серую.
+ */
 export async function generateViewport(): Promise<Viewport> {
   const { theme, background } = await getSeason()
-  return { themeColor: background ? backdropColors(background).bar : THEMES[theme].bar, width: 'device-width', initialScale: 1, viewportFit: 'cover' }
+  return { themeColor: background ? backdropColors(background).bar : THEMES[theme].bar, width: 'device-width', initialScale: 1, viewportFit: 'cover', colorScheme: 'only light' }
 }
 
 export async function generateMetadata({ params }: LayoutProps<'/[lang]'>): Promise<Metadata> {
@@ -29,6 +32,8 @@ export async function generateMetadata({ params }: LayoutProps<'/[lang]'>): Prom
     applicationName: site.fullName,
     keywords: [...getDict(lang).seo.keywords],
     formatDetection: { telephone: false },
+    // Расширение Dark Reader тоже не должно перекрашивать сайт.
+    other: { 'darkreader-lock': 'true' },
     robots: { index: true, follow: true, googleBot: { index: true, follow: true, 'max-image-preview': 'large' } },
   }
 }
