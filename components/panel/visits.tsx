@@ -2,13 +2,14 @@
 
 import { useState } from 'react'
 import { Box, Button, Flex, Grid, HStack, Input, Stack, Text } from '@chakra-ui/react'
-import { ChartColumn, Clock, Copy, Eye, Filter, Link2, Megaphone, MonitorSmartphone, Signpost, TriangleAlert } from 'lucide-react'
+import { ChartColumn, Clock, Copy, Download, Eye, Filter, Link2, Megaphone, MonitorSmartphone, Signpost, TriangleAlert } from 'lucide-react'
 import { query } from '@/lib/api'
 import { formatPrice } from '@/lib/format'
 import { site } from '@/lib/site'
 import { Bars, decimal, Delta, HourStrip, Lines, numberOf as n, shortDay, StatTile, Table } from './charts'
 import { cafeDay, copyText, useLoad, usePanel } from './core'
-import { Await, Card, Empty, Labeled, lastDays, Mark, Period, Seg } from './ui'
+import { qrPng, qrSvg } from './qr'
+import { Await, Card, Empty, Labeled, lastDays, Mark, Modal, Period, Seg } from './ui'
 
 /** Посещения сайта (ТЗ, B11): сколько людей заходит, докуда доходят и какие блюда смотрят, но не берут. */
 type Sum = { visitors?: number; sessions?: number; page_views?: number; order_sessions?: number; conversion_percent?: number; returning_visitors?: number }
@@ -29,9 +30,13 @@ type Data = {
   campaigns?: Source[]
 }
 
+const DISHES_SHOWN = 10
+
 export function Visits() {
   const { t, lang, call } = usePanel()
   const [range, setRange] = useState(() => ({ from: cafeDay(-29), to: cafeDay() }))
+  const [allDishes, setAllDishes] = useState(false)
+  const [linking, setLinking] = useState(false)
   const path = '/staff/visits/stats' + query(range)
   // «Сейчас на сайте» обновляется раз в минуту, пока раздел открыт.
   const { data, error, busy } = useLoad(() => call<Data>(path), path, 60_000)
@@ -67,6 +72,7 @@ export function Visits() {
     <Stack gap="5">
       <Flex gap="3" align="center" justify="space-between" wrap="wrap">
         <Period value={range} onChange={setRange} presets={lastDays(t)} />
+        <Button size="sm" rounded="full" ml={{ md: 'auto' }} data-link-open onClick={() => setLinking(true)}><Link2 /> {v.link}</Button>
         {data && (
           <HStack gap="2" px="3" py="1.5" rounded="full" bg="green.100" color="green.900" fontWeight="700" title={v.onlineHint} data-online={n(data.online_now)}>
             <Box boxSize="2.5" rounded="full" bg="green.600" /> {v.online(n(data.online_now))}
@@ -130,7 +136,7 @@ export function Visits() {
                 <HStack gap="2" fontWeight="700" fontSize="lg" mb="1"><Eye size={20} /> {v.dishes}</HStack>
                 <Text color="gray.600" fontSize="sm" mb="3">{v.shareHint}</Text>
                 <Table head={[v.dish, v.views, v.carts, v.share]} minW="420px">
-                  {dishes.map((d, i) => (
+                  {(allDishes ? dishes : dishes.slice(0, DISHES_SHOWN)).map((d, i) => (
                     <tr key={`${d.menu_id}-${i}`}>
                       <td><Text as="span" fontWeight="600" mr="2">{d.name}</Text>{d.attention && <Mark tone="yellow" icon={TriangleAlert}>{v.attentionShort}</Mark>}</td>
                       <td>{formatPrice(n(d.views))}</td>
@@ -139,6 +145,7 @@ export function Visits() {
                     </tr>
                   ))}
                 </Table>
+                {dishes.length > DISHES_SHOWN && <Button mt="3" size="sm" variant="surface" data-all-dishes aria-expanded={allDishes} onClick={() => setAllDishes(!allDishes)}>{allDishes ? v.less : v.allDishes(dishes.length)}</Button>}
               </Card>
             )}
 
@@ -156,7 +163,7 @@ export function Visits() {
           </Stack>
         )}
       </Await>
-      <LinkMaker />
+      {linking && <LinkDialog onClose={() => setLinking(false)} />}
     </Stack>
   )
 }
@@ -165,7 +172,7 @@ const PLACES = ['instagram', 'telegram', 'telegram_bot', 'tiktok', 'facebook', '
 const TARGETS = { home: '', menu: 'menu', booking: 'booking' } as const
 
 /** Ссылка с меткой: по ней отчёт узнаёт, откуда пришёл гость. Ничего не хранит — всё, что нужно, есть в самой ссылке. */
-function LinkMaker() {
+function LinkDialog({ onClose }: { onClose: () => void }) {
   const { t, lang, say } = usePanel()
   const v = t.visits
   const [place, setPlace] = useState<string>('instagram')
@@ -180,11 +187,18 @@ function LinkMaker() {
     const ok = await copyText(link)
     say(ok ? t.copied : v.copyFail, !ok)
   }
+  const saveQr = async () => {
+    const file = await qrPng(link)
+    if (!file) return say(v.qrFail, true)
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(file)
+    a.download = `mondi-qr-${place}${campaign ? `-${campaign}` : ''}.png`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+  }
   return (
-    <Card p={{ base: '4', md: '6' }} data-link-maker>
-      <HStack gap="2" fontWeight="700" fontSize="lg" mb="1"><Link2 size={20} /> {v.link}</HStack>
-      <Text color="gray.600" fontSize="sm" mb="4">{v.linkHint}</Text>
-      <Stack gap="4">
+    <Modal title={v.link} hint={v.linkHint} icon={Link2} size="lg" onClose={onClose}>
+      <Stack gap="4" pb="4" data-link-maker>
         <Box>
           <Text fontWeight="600" mb="2">{v.linkPlace}</Text>
           <Flex wrap="wrap" gap="2">
@@ -208,11 +222,17 @@ function LinkMaker() {
         <Labeled label={v.linkName} hint={v.linkNameHint} maxW="460px">
           <Input value={name} maxLength={50} placeholder={v.linkNameExample} onChange={(e) => setName(e.target.value)} data-link-name />
         </Labeled>
-        <Flex gap="3" align="center" wrap="wrap" p="3" rounded="l2" bg="gray.100">
-          <Text flex="1 1 260px" minW="0" fontWeight="600" wordBreak="break-all" userSelect="all" data-link>{link}</Text>
-          <Button onClick={() => void copy()} data-copy-link><Copy /> {t.copy}</Button>
+        <Flex gap="4" align="center" direction={{ base: 'column', sm: 'row' }} p="4" rounded="l2" bg="gray.100">
+          <Box flex="none" boxSize="36" rounded="l1" overflow="hidden" bg="white" css={{ '& svg': { display: 'block', width: '100%', height: '100%' } }} role="img" aria-label={`QR: ${link}`} data-link-qr dangerouslySetInnerHTML={{ __html: qrSvg(link) }} />
+          <Stack gap="3" flex="1" minW="0" w="100%">
+            <Text fontWeight="600" wordBreak="break-all" userSelect="all" data-link>{link}</Text>
+            <Flex gap="2" wrap="wrap">
+              <Button flex="1 1 auto" onClick={() => void copy()} data-copy-link><Copy /> {t.copy}</Button>
+              <Button flex="1 1 auto" variant="surface" onClick={() => void saveQr()} data-save-qr><Download /> {v.saveQr}</Button>
+            </Flex>
+          </Stack>
         </Flex>
       </Stack>
-    </Card>
+    </Modal>
   )
 }

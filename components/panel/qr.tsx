@@ -8,6 +8,24 @@ import { site } from '@/lib/site'
 import { useLoad, usePanel } from './core'
 import { Await, Modal } from './ui'
 
+/** Тот же QR картинкой PNG: её можно отправить в типографию или вставить в макет. Клетки целые, поэтому края чёткие. */
+export function qrPng(text: string): Promise<Blob | null> {
+  const qr = qrcode(0, 'M')
+  qr.addData(text)
+  qr.make()
+  const n = qr.getModuleCount()
+  const cell = Math.ceil(1200 / (n + QUIET * 2))
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = cell * (n + QUIET * 2)
+  const g = canvas.getContext('2d')
+  if (!g) return Promise.resolve(null)
+  g.fillStyle = '#fff'
+  g.fillRect(0, 0, canvas.width, canvas.height)
+  g.fillStyle = INK
+  for (let r = 0; r < n; r += 1) for (let c = 0; c < n; c += 1) if (qr.isDark(r, c)) g.fillRect((c + QUIET) * cell, (r + QUIET) * cell, cell, cell)
+  return new Promise((done) => canvas.toBlob(done, 'image/png'))
+}
+
 /**
  * QR-коды для отзывов. Гость наводит камеру, попадает на страницу /review и ставит оценку:
  * по общему коду — кафе или официанту на выбор, по коду официанта — сразу ему.
@@ -19,7 +37,7 @@ const INK = '#06303d'
 const QUIET = 4 // белое поле вокруг кода, в клетках: без него камера код не читает
 
 /** Код в виде SVG: печатается чётко в любом размере. */
-function qrSvg(text: string) {
+export function qrSvg(text: string) {
   const qr = qrcode(0, 'M')
   qr.addData(text)
   qr.make()
