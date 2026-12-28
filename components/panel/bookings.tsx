@@ -1,18 +1,18 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Box, Button, Center, Flex, Grid, Heading, HStack, Input, Link, Stack, Text, Textarea } from '@chakra-ui/react'
+import { useEffect, useRef, useState } from 'react'
+import { Box, Button, Center, Flex, Grid, Heading, HStack, Input, Link, Spinner, Stack, Text, Textarea } from '@chakra-ui/react'
 import { Armchair, Ban, CalendarCheck, CalendarX, Check, DoorOpen, Hourglass, Layers, LayoutGrid, List, ListChecks, MessageSquare, Pencil, Phone, ReceiptText, StickyNote, UserCheck, UserX } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ApiError, errorText, formatMoment, pages, query, rows, type ReservationStatus } from '@/lib/api'
 import { normalize } from '@/lib/format'
 import { isTable, toHall, type Hall } from '@/lib/plan'
 import { HallCanvas } from '../hall/HallCanvas'
-import { bookingGuest, cafeDay, guestName, guestPhone, prettyPhone, searchTerm, telHref, useLoad, usePanel, WORK_STATUSES, type StaffReservation } from './core'
+import { BOOKINGS_AT_ONCE, bookingGuest, cafeDay, guestName, guestPhone, prettyPhone, searchTerm, telHref, useLoad, usePanel, WORK_STATUSES, type StaffReservation } from './core'
 import { Floor } from './floor'
 import { HeadCountDialog, People } from './headcount'
 import { pollEvery } from './live'
-import { Await, BookedBy, BookingMark, Card, Chips, Confirm, Empty, Labeled, Modal, Pager, Period, SearchField, Seg } from './ui'
+import { Await, BookedBy, BookingMark, Card, Chips, Confirm, Empty, Labeled, Modal, Period, SearchField, Seg } from './ui'
 
 type Change = { status?: ReservationStatus; table_label?: string; table_id?: number | null; staff_note?: string; guests_came?: number }
 type Filter = 'work' | 'pending' | 'confirmed' | 'seated' | 'past' | 'all'
@@ -50,12 +50,26 @@ function BookingList() {
   const [filter, setFilter] = useState<Filter>('work')
   const [range, setRange] = useState(() => ({ from: cafeDay(), to: '' }))
   const [q, setQ] = useState('')
-  const [page, setPage] = useState(1)
+  const [part, setPart] = useState(1)
   const [seating, setSeating] = useState<{ booking: StaffReservation; confirm: boolean } | null>(null)
   const [counting, setCounting] = useState<StaffReservation | null>(null)
   const [cancelling, setCancelling] = useState<StaffReservation | null>(null)
-  const path = '/reservations' + query({ status: STATUS[filter], ...range, page })
-  const { data, error, busy } = useLoad(() => call<unknown>(path), `${path}#${version}`, pollEvery(live))
+  const path = '/reservations' + query({ status: STATUS[filter], ...range, page: 1, limit: BOOKINGS_AT_ONCE })
+  // Без страниц: текущие брони нужны все сразу, а история догружается сама, когда список долистали до конца.
+  const depth = filter === 'past' || filter === 'all' ? (searchTerm(q) ? Math.max(5, part) : part) : 5
+  const { data, error, busy } = useLoad<unknown>(
+    async () => {
+      const first = await call<unknown>(path)
+      const all = rows<StaffReservation>(first)
+      for (let page = 2; page <= Math.min(depth, pages(first).total); page++)
+        all.push(...rows<StaffReservation>(await call<unknown>('/reservations' + query({ status: STATUS[filter], ...range, page, limit: BOOKINGS_AT_ONCE }))))
+      // Пока грузили, бронь могла переехать на соседнюю страницу.
+      return { data: [...new Map(all.map((r) => [r.id, r])).values()], total_pages: pages(first).total }
+    },
+    `${path}#${depth}#${version}`,
+    pollEvery(live),
+  )
+  const more = Boolean(data) && pages(data).total > depth
 
   const term = normalize(searchTerm(q))
   const list = rows<StaffReservation>(data)
@@ -90,13 +104,13 @@ function BookingList() {
         <Seg
           label={t.status}
           value={filter}
-          onChange={(v) => (setFilter(v), setPage(1))}
+          onChange={(v) => (setFilter(v), setPart(1))}
           items={([['work', ListChecks], ['pending', Hourglass], ['confirmed', CalendarCheck], ['seated', Armchair], ['past', CalendarX], ['all', Layers]] as const).map(([value, icon]) => ({ value, icon, label: t.bookingFilters[value] }))}
         />
       </Flex>
       <Period
         value={range}
-        onChange={(v) => (setRange(v), setPage(1))}
+        onChange={(v) => (setRange(v), setPart(1))}
         presets={[{ label: t.upcoming, from: cafeDay(), to: '' }, { label: t.today, from: cafeDay(), to: cafeDay() }, { label: t.tomorrow, from: cafeDay(1), to: cafeDay(1) }, { label: t.week, from: cafeDay(), to: cafeDay(6) }, { label: t.anyDate, from: '', to: '' }]}
       />
       <Await error={error} ready={Boolean(data)} rows={3} height="160px" empty={!list.length && <Empty icon={CalendarX} title={t.nothing} />}>
@@ -115,12 +129,27 @@ function BookingList() {
           </Stack>
         ))}
       </Await>
-      <Pager page={page} total={pages(data).total} onPage={setPage} />
+      {more && <More key={depth} onSeen={() => setPart((x) => x + 1)} />}
       {seating && <SeatDialog {...seating} onClose={() => setSeating(null)} onSave={(body) => patch(seating.booking, body)} />}
       {counting && <HeadCountDialog booking={counting} onSave={(n) => patch(counting, { ...(counting.status === 'confirmed' ? { status: 'seated' as const } : {}), guests_came: n })} onClose={() => setCounting(null)} />}
       {cancelling && <Confirm icon={Ban} title={t.cancelBooking} hint={t.cancelBookingHint} yes={t.bookingAct.cancelled} onYes={() => patch(cancelling, { status: 'cancelled' })} onClose={() => setCancelling(null)} />}
     </Stack>
   )
+}
+
+/** Конец списка: показался на экране — просим следующую часть. */
+function More({ onSeen }: { onSeen: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  const seen = useRef(onSeen)
+  useEffect(() => {
+    seen.current = onSeen
+  })
+  useEffect(() => {
+    const eye = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && seen.current(), { rootMargin: '400px' })
+    if (box.current) eye.observe(box.current)
+    return () => eye.disconnect()
+  }, [])
+  return <Center ref={box} py="4" data-more><Spinner color="brand.600" /></Center>
 }
 
 function Booking({ booking: r, onSeat, onStatus, onCount, onCancel, onOrder }: { booking: StaffReservation; onSeat: (confirm: boolean) => void; onStatus: (s: ReservationStatus) => Promise<boolean>; onCount: () => void; onCancel: () => void; onOrder: (id: number) => void }) {

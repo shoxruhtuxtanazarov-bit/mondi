@@ -54,6 +54,8 @@ export const bookingGuest = (r: StaffReservation, spare: string) => (guestName(r
 export const guestPhone = (x: StaffOrder | StaffReservation) => x.customer_phone ?? x.customer?.phone ?? ''
 export const person = (x: Named) => (typeof x === 'string' ? x : (x?.name ?? x?.full_name ?? ''))
 export const prettyPhone = (phone: string) => (phone ? `+998 ${formatPhone(phoneDigits(phone))}` : '')
+/** Сколько броней просим за один запрос (больше 100 сервер не отдаёт). */
+export const BOOKINGS_AT_ONCE = 100
 /** Порядок блюд и категорий в меню. */
 export const bySort = (a: { sort?: number | null; id: number }, b: { sort?: number | null; id: number }) => (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id
 export const telHref = (phone: string) => `tel:+998${phoneDigits(phone)}`
@@ -148,7 +150,7 @@ export const WORK_STATUSES = 'pending,confirmed,seated'
 /** Что раздел запрашивает первым делом. */
 export const FIRST = {
   archive: () => '/staff/orders' + query({ page: 1 }),
-  bookings: () => '/reservations' + query({ status: WORK_STATUSES, from: cafeDay(), page: 1 }),
+  bookings: () => '/reservations' + query({ status: WORK_STATUSES, from: cafeDay(), page: 1, limit: BOOKINGS_AT_ONCE }),
   customers: () => '/customer' + query({ page: 1 }),
   stats: () => '/staff/orders/stats' + query({ from: cafeDay(), to: cafeDay() }),
 }

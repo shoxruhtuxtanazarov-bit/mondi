@@ -921,7 +921,7 @@ const routes = [
   }],
   ['GET', '/reservations/my', (c) => { const s = customerOf(c.req); return reservations.filter((r) => r.customer_id === s.customer.id).map(forGuest) }],
   ['POST', '/reservations/my/:id/cancel', (c) => { const s = customerOf(c.req); const r = find(reservations.filter((x) => x.customer_id === s.customer.id), c.p.id, 'Bron topilmadi'); r.status = 'cancelled'; return { message: 'ok', reservation: forGuest(r) } }],
-  ['GET', '/reservations', (c) => { staffOf(c.req, ...OFFICE); return paged(reservations.filter((r) => inList(r.status, c.q.get('status')) && between(r.reserved_at, c.q)), c.q) }],
+  ['GET', '/reservations', (c) => { staffOf(c.req, ...OFFICE); return paged(reservations.filter((r) => inList(r.status, c.q.get('status')) && between(r.reserved_at, c.q)).sort((a, b) => a.reserved_at.localeCompare(b.reserved_at)), c.q, Math.min(100, Number(c.q.get('limit')) || 20)) }],
   // Оператор сам занимает стол: без времени — гость уже сел, со временем — бронь по телефону (сразу подтверждена).
   ['POST', '/reservations/staff', (c) => {
     hallsOn()
