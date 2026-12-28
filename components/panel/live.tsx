@@ -222,7 +222,19 @@ export function useAlarm() {
   }, [])
   useEffect(() => {
     void unlock()
+    // Иногда браузер разрешает звук с задержкой или забирает его (звонок на телефоне): кнопка должна это показать.
+    const state = () => setAllowed(audio?.state === 'running')
+    audio?.addEventListener('statechange', state)
+    return () => audio?.removeEventListener('statechange', state)
   }, [unlock])
+  // После обновления страницы браузер снова ждёт нажатия. Годится любое, искать кнопку звука не нужно.
+  useEffect(() => {
+    if (allowed) return
+    const events = ['click', 'touchend', 'keydown'] as const
+    const wake = () => void unlock()
+    events.forEach((name) => window.addEventListener(name, wake))
+    return () => events.forEach((name) => window.removeEventListener(name, wake))
+  }, [allowed, unlock])
   const alarm = useCallback(
     async (tune: Tune, title?: string) => {
       last.current = Date.now()
