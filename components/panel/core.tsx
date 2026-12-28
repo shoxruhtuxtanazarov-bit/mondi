@@ -43,6 +43,8 @@ export type Actor = { id: number; name: string; role: Role }
 export type StaffReservation = Reservation & {
   customer_name?: string; customer_phone?: string; full_name?: string; customer?: { full_name?: string; phone?: string } | null; staff_note?: string | null
   /** Откуда бронь: гость с сайта или сотрудник вручную. У записей сотрудника до 25.12.2026 created_by пуст. */
+  /** Сколько человек пришло на самом деле; null — не считали. В guests — сколько указали в брони. */
+  guests_came?: number | null
   source?: 'site' | 'staff' | null; created_by?: Actor | null; seated_by?: Actor | null
 }
 

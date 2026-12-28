@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Box, Button, Center, Flex, Grid, Heading, HStack, Input, Link, Stack, Text, Textarea } from '@chakra-ui/react'
-import { Armchair, Ban, CalendarCheck, CalendarX, Check, DoorOpen, Hourglass, Layers, LayoutGrid, List, ListChecks, MessageSquare, Pencil, Phone, ReceiptText, StickyNote, UserCheck, Users, UserX } from 'lucide-react'
+import { Armchair, Ban, CalendarCheck, CalendarX, Check, DoorOpen, Hourglass, Layers, LayoutGrid, List, ListChecks, MessageSquare, Pencil, Phone, ReceiptText, StickyNote, UserCheck, UserX } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ApiError, errorText, formatMoment, pages, query, rows, type ReservationStatus } from '@/lib/api'
 import { normalize } from '@/lib/format'
@@ -10,10 +10,11 @@ import { isTable, toHall, type Hall } from '@/lib/plan'
 import { HallCanvas } from '../hall/HallCanvas'
 import { bookingGuest, cafeDay, guestName, guestPhone, prettyPhone, searchTerm, telHref, useLoad, usePanel, WORK_STATUSES, type StaffReservation } from './core'
 import { Floor } from './floor'
+import { HeadCountDialog, People } from './headcount'
 import { pollEvery } from './live'
 import { Await, BookedBy, BookingMark, Card, Chips, Confirm, Empty, Labeled, Modal, Pager, Period, SearchField, Seg } from './ui'
 
-type Change = { status?: ReservationStatus; table_label?: string; table_id?: number | null; staff_note?: string }
+type Change = { status?: ReservationStatus; table_label?: string; table_id?: number | null; staff_note?: string; guests_came?: number }
 type Filter = 'work' | 'pending' | 'confirmed' | 'seated' | 'past' | 'all'
 const STATUS: Record<Filter, string> = { work: WORK_STATUSES, pending: 'pending', confirmed: 'confirmed', seated: 'seated', past: 'completed,no_show,cancelled', all: '' }
 const VIEW_KEY = 'mondi-panel-bookings-view'
@@ -51,6 +52,7 @@ function BookingList() {
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
   const [seating, setSeating] = useState<{ booking: StaffReservation; confirm: boolean } | null>(null)
+  const [counting, setCounting] = useState<StaffReservation | null>(null)
   const [cancelling, setCancelling] = useState<StaffReservation | null>(null)
   const path = '/reservations' + query({ status: STATUS[filter], ...range, page })
   const { data, error, busy } = useLoad(() => call<unknown>(path), `${path}#${version}`, pollEvery(live))
@@ -100,12 +102,12 @@ function BookingList() {
       <Await error={error} ready={Boolean(data)} rows={3} height="160px" empty={!list.length && <Empty icon={CalendarX} title={t.nothing} />}>
         {[...days].map(([day, group]) => (
           <Stack key={day} as="section" gap="3" pt="2">
-            <HStack><Heading as="h2" size="lg">{dayName(day)}</Heading><Text color="gray.600">{t.people(group.reduce((n, r) => n + r.guests, 0))}</Text></HStack>
+            <HStack><Heading as="h2" size="lg">{dayName(day)}</Heading><Text color="gray.600">{t.people(group.reduce((n, r) => n + (r.guests_came ?? r.guests), 0))}</Text></HStack>
             <Grid templateColumns="repeat(auto-fill, minmax(min(100%, 340px), 1fr))" gap="4" alignItems="start">
               <AnimatePresence mode="popLayout" initial={false}>
                 {group.map((r) => (
                   <motion.div key={r.id} layout initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.94 }} transition={{ type: 'spring', stiffness: 420, damping: 36 }}>
-                    <Booking booking={r} onSeat={(confirm) => setSeating({ booking: r, confirm })} onStatus={(status) => patch(r, { status })} onCancel={() => setCancelling(r)} onOrder={openOrder} />
+                    <Booking booking={r} onSeat={(confirm) => setSeating({ booking: r, confirm })} onStatus={(status) => patch(r, { status })} onCount={() => setCounting(r)} onCancel={() => setCancelling(r)} onOrder={openOrder} />
                   </motion.div>
                 ))}
               </AnimatePresence>
@@ -115,12 +117,13 @@ function BookingList() {
       </Await>
       <Pager page={page} total={pages(data).total} onPage={setPage} />
       {seating && <SeatDialog {...seating} onClose={() => setSeating(null)} onSave={(body) => patch(seating.booking, body)} />}
+      {counting && <HeadCountDialog booking={counting} onSave={(n) => patch(counting, { ...(counting.status === 'confirmed' ? { status: 'seated' as const } : {}), guests_came: n })} onClose={() => setCounting(null)} />}
       {cancelling && <Confirm icon={Ban} title={t.cancelBooking} hint={t.cancelBookingHint} yes={t.bookingAct.cancelled} onYes={() => patch(cancelling, { status: 'cancelled' })} onClose={() => setCancelling(null)} />}
     </Stack>
   )
 }
 
-function Booking({ booking: r, onSeat, onStatus, onCancel, onOrder }: { booking: StaffReservation; onSeat: (confirm: boolean) => void; onStatus: (s: ReservationStatus) => Promise<boolean>; onCancel: () => void; onOrder: (id: number) => void }) {
+function Booking({ booking: r, onSeat, onStatus, onCount, onCancel, onOrder }: { booking: StaffReservation; onSeat: (confirm: boolean) => void; onStatus: (s: ReservationStatus) => Promise<boolean>; onCount: () => void; onCancel: () => void; onOrder: (id: number) => void }) {
   const { t, lang } = usePanel()
   const [busy, setBusy] = useState(false)
   const set = async (s: ReservationStatus) => {
@@ -139,7 +142,7 @@ function Booking({ booking: r, onSeat, onStatus, onCancel, onOrder }: { booking:
         </Box>
       </HStack>
       <Flex wrap="wrap" align="center" gap="4" rowGap="1.5" fontWeight="600" color="gray.700">
-        <HStack gap="1.5"><Users size={17} /> {t.people(r.guests)}</HStack>
+        <People r={r} onEdit={onCount} />
         <HStack gap="1.5" color={r.table_label ? undefined : 'gray.500'}><Armchair size={17} /> {r.table_label || '—'}</HStack>
         <Box ml="auto"><BookingMark status={r.status} /></Box>
       </Flex>
@@ -158,7 +161,7 @@ function Booking({ booking: r, onSeat, onStatus, onCancel, onOrder }: { booking:
               <Button flex="1" minW="0" colorPalette="green" data-free loading={busy} onClick={() => set('completed')}><DoorOpen /> {t.bookingAct.completed}</Button>
             ) : (
               <>
-                <Button flex="1.4 1 0" minW="0" px="3" colorPalette="green" data-arrived loading={busy} onClick={() => set('seated')}><UserCheck /> {t.bookingAct.seated}</Button>
+                <Button flex="1.4 1 0" minW="0" px="3" colorPalette="green" data-arrived disabled={busy} onClick={onCount}><UserCheck /> {t.bookingAct.seated}</Button>
                 <Button flex="1 1 0" minW="0" px="3" variant="surface" colorPalette="gray" disabled={busy} onClick={() => set('no_show')}><UserX /> {t.bookingAct.no_show}</Button>
               </>
             )}

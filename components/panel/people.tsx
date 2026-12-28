@@ -136,7 +136,7 @@ export function CustomersReport({ range }: { range: Range }) {
 
 /* ---------- Пришли в кафе: сколько гостей было в зале (ТЗ 10, B13) ---------- */
 
-type Came = { parties?: number; guests?: number; booking?: number; booking_guests?: number; walk_in?: number; walk_in_guests?: number; no_show?: number }
+type Came = { parties?: number; guests?: number; booking?: number; booking_guests?: number; walk_in?: number; walk_in_guests?: number; no_show?: number; estimated?: number }
 type GuestsData = {
   summary?: Came & { average_guests_per_day?: number; best_day?: { date: string; guests: number } | null }
   previous?: Came
@@ -162,19 +162,20 @@ export function ArrivalsReport({ range }: { range: Range }) {
       <Await error={error} ready={Boolean(data)} rows={3} height="120px">
         <Stack gap="5" opacity={busy ? 0.6 : 1} transition="opacity .2s">
           <Grid templateColumns={{ base: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(5, minmax(0, 1fr))' }} gap="3">
-            <StatTile data-tile="guests" label={a.guests} value={formatPrice(n(now.guests))} delta={<Delta now={n(now.guests)} before={was?.guests} />}
+            <StatTile data-tile="guests" label={a.guests} value={`${n(now.estimated) ? '≈ ' : ''}${formatPrice(n(now.guests))}`} delta={<Delta now={n(now.guests)} before={was?.guests} />}
               hint={n(now.average_guests_per_day) ? a.perDay(decimal(n(now.average_guests_per_day), lang)) : undefined} />
             <StatTile data-tile="parties" label={a.parties} value={formatPrice(n(now.parties))} delta={<Delta now={n(now.parties)} before={was?.parties} />} />
-            <StatTile data-tile="booking" label={a.booking} value={formatPrice(n(now.booking))} delta={<Delta now={n(now.booking)} before={was?.booking} />} hint={a.people(n(now.booking_guests))} />
-            <StatTile data-tile="walk_in" label={a.walkIn} value={formatPrice(n(now.walk_in))} delta={<Delta now={n(now.walk_in)} before={was?.walk_in} />} hint={a.people(n(now.walk_in_guests))} />
+            <StatTile data-tile="booking" label={a.booking} value={formatPrice(n(now.booking_guests))} delta={<Delta now={n(now.booking_guests)} before={was?.booking_guests} />} hint={a.tables(n(now.booking))} />
+            <StatTile data-tile="walk_in" label={a.walkIn} value={formatPrice(n(now.walk_in_guests))} delta={<Delta now={n(now.walk_in_guests)} before={was?.walk_in_guests} />} hint={a.tables(n(now.walk_in))} />
             <StatTile data-tile="no_show" label={a.noShow} value={formatPrice(n(now.no_show))} delta={<Delta good="down" now={n(now.no_show)} before={was?.no_show} />} />
           </Grid>
+          {n(now.estimated) > 0 && <Text color="gray.600" fontSize="sm" data-estimated>{a.estimated(n(now.estimated))}</Text>}
 
           {days.length > 1 && (
             <Card p={{ base: '4', md: '6' }} data-daily>
               <HStack gap="2" fontWeight="700" fontSize="lg" mb={now.best_day ? '1' : '3'}><ChartColumn size={20} /> {a.daily}</HStack>
               {now.best_day && <Text color="gray.600" fontSize="sm" mb="3" data-best>{a.best(shortDay(now.best_day.date), now.best_day.guests)}</Text>}
-              <Bars label={a.daily} rows={days.map((d) => ({ key: d.date, axis: shortDay(d.date), value: n(d.guests), title: `${shortDay(d.date)} · ${a.people(n(d.guests))}`, note: a.dayNote(n(d.parties), n(d.booking), n(d.walk_in)) }))} />
+              <Bars label={a.daily} rows={days.map((d) => ({ key: d.date, axis: shortDay(d.date), value: n(d.guests), title: `${shortDay(d.date)} · ${a.people(n(d.guests))}`, note: a.dayNote(n(d.parties), n(d.booking_guests), n(d.walk_in_guests)) }))} />
             </Card>
           )}
 
@@ -191,10 +192,10 @@ export function ArrivalsReport({ range }: { range: Range }) {
               {(allDays ? table : table.slice(0, DAYS_SHOWN)).map((d) => (
                 <tr key={d.date} data-day={d.date} style={{ opacity: n(d.parties) || n(d.no_show) ? 1 : 0.55 }}>
                   <td><Text fontWeight="600">{shortDay(d.date)}</Text></td>
-                  <td><b>{n(d.guests)}</b></td>
+                  <td><b>{n(d.estimated) ? '≈ ' : ''}{n(d.guests)}</b></td>
                   <td>{n(d.parties)}</td>
-                  <td>{n(d.booking)}</td>
-                  <td>{n(d.walk_in)}</td>
+                  <td>{n(d.booking) ? <>{n(d.booking_guests)} <Text as="span" color="gray.600" fontSize="sm">· {a.tables(n(d.booking))}</Text></> : '0'}</td>
+                  <td>{n(d.walk_in) ? <>{n(d.walk_in_guests)} <Text as="span" color="gray.600" fontSize="sm">· {a.tables(n(d.walk_in))}</Text></> : '0'}</td>
                   <td>{n(d.no_show) > 0 ? <Mark tone="yellow" icon={UserX}>{n(d.no_show)}</Mark> : '0'}</td>
                   <td>{n(d.pickup_orders)}</td>
                   <td>{n(d.dine_in_orders)}</td>

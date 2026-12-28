@@ -7,6 +7,7 @@ import { ApiError, cafeIso, errorText, formatMoment, pages, query, rows } from '
 import type { Locale } from '@/lib/i18n'
 import { isTable, toHall, type Hall, type PlanItem } from '@/lib/plan'
 import { HallCanvas } from '../hall/HallCanvas'
+import { HeadCount, People } from './headcount'
 import { bookingGuest, cafeDay, guestPhone, prettyPhone, telHref, useLoad, usePanel, type StaffReservation } from './core'
 import { pollEvery } from './live'
 import type { PanelText } from './text'
@@ -139,6 +140,8 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
   // Сервер ответил «на это время есть бронь»: показываем причину и даём занять всё равно.
   const [clash, setClash] = useState<{ text: string; again: () => void } | null>(null)
   const [form, setForm] = useState(false)
+  // Спрашиваем, сколько пришло: 'now' — гость без брони, бронь — гость по брони, сидящий — поправить число.
+  const [ask, setAsk] = useState<'now' | StaffReservation | null>(null)
   const [day, setDay] = useState(() => cafeDay())
   const times = useMemo(() => slots(day), [day])
   const [time, setTime] = useState('')
@@ -167,7 +170,7 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
       refresh()
     }
   }
-  const seatNow = (close: () => void) => run('seat', (force) => call('/reservations/staff', { method: 'POST', body: { table_id: table.id, ...(force ? { force: true } : {}) } }), t.floor.seatedDone(label), close)
+  const seatNow = (n: number, close: () => void) => run('seat', (force) => call('/reservations/staff', { method: 'POST', body: { table_id: table.id, guests: n, ...(force ? { force: true } : {}) } }), t.floor.seatedDone(label), close)
   const book = (close: () => void) =>
     run(
       'book',
@@ -187,8 +190,14 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
       t.floor.booked,
       close,
     )
-  const setStatus = (r: StaffReservation, status: 'seated' | 'completed', done: string, close?: () => void) =>
-    run(`${status}${r.id}`, (force) => call(`/reservations/${r.id}`, { method: 'PATCH', body: { status, ...(force ? { force: true } : {}) } }), done, close)
+  const count = (n: number, close: () => void) => {
+    if (ask === 'now') return void seatNow(n, close)
+    if (!ask) return
+    if (ask.status === 'seated') void run('came', () => call(`/reservations/${ask.id}`, { method: 'PATCH', body: { guests_came: n } }), t.saved, () => setAsk(null))
+    else void setStatus(ask, 'seated', t.floor.seatedDone(label), close, n)
+  }
+  const setStatus = (r: StaffReservation, status: 'seated' | 'completed', done: string, close?: () => void, came?: number) =>
+    run(`${status}${r.id}`, (force) => call(`/reservations/${r.id}`, { method: 'PATCH', body: { status, ...(came ? { guests_came: came } : {}), ...(force ? { force: true } : {}) } }), done, close)
 
   const sits = state.seated
   const who = (r: StaffReservation) => bookingGuest(r, t.floor.guest)
@@ -201,7 +210,9 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
       onClose={onClose}
       onSubmit={form ? (close) => at && void book(close) : undefined}
       footer={(close) =>
-        sits ? (
+        ask ? (
+          <Button type="button" variant="ghost" colorPalette="gray" mr="auto" data-ask-back disabled={Boolean(busy)} onClick={() => (setAsk(null), setClash(null), setFailure(''))}>{t.cancel}</Button>
+        ) : sits ? (
           <>
             <Button type="button" variant="ghost" colorPalette="gray" mr="auto" onClick={close}>{t.cancel}</Button>
             <Button type="button" size="lg" colorPalette="green" data-free loading={busy === `completed${sits.id}`} onClick={() => void setStatus(sits, 'completed', t.floor.freed(label), close)}><DoorOpen /> {t.bookingAct.completed}</Button>
@@ -215,11 +226,12 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
           <>
             <Button type="button" variant="ghost" colorPalette="gray" mr="auto" onClick={close}>{t.cancel}</Button>
             <Button type="button" size="lg" variant="surface" data-book onClick={() => (setForm(true), setClash(null), setFailure(''))}><CalendarPlus /> {t.floor.book}</Button>
-            <Button type="button" size="lg" data-seat loading={busy === 'seat'} onClick={() => void seatNow(close)}><UserCheck /> {t.floor.seatNow}</Button>
+            <Button type="button" size="lg" data-seat onClick={() => (setAsk('now'), setClash(null), setFailure(''))}><UserCheck /> {t.floor.seatNow}</Button>
           </>
         )
       }
     >
+      {(close) => (
       <Stack gap="4">
         {failure && <Failure>{failure}</Failure>}
         {clash && (
@@ -229,11 +241,19 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
             <Button type="button" size="sm" colorPalette="yellow" variant="solid" data-force onClick={clash.again}>{t.floor.force}</Button>
           </Flex>
         )}
-        {sits ? (
+        {ask ? (
+          <Stack gap="3">
+            <Box>
+              <Text fontWeight="700" fontSize="lg">{t.came.ask}</Text>
+              {ask !== 'now' && <Text color="gray.600">{who(ask)} · {ask.guests_came != null ? t.came.now(ask.guests_came) : ask.status === 'confirmed' ? t.came.booked(ask.guests) : t.came.unknown}</Text>}
+            </Box>
+            <HeadCount busy={Boolean(busy)} onPick={(n) => count(n, close)} />
+          </Stack>
+        ) : sits ? (
           <Stack gap="2" px="4" py="3" rounded="l2" bg="red.50">
             <Text fontWeight="700" fontSize="lg">{who(sits)}</Text>
             <Flex wrap="wrap" gap="4" rowGap="1" fontWeight="600" color="gray.700">
-              <HStack gap="1.5"><Users size={17} /> {t.people(sits.guests)}</HStack>
+              <People r={sits} onEdit={() => (setAsk(sits), setClash(null), setFailure(''))} />
               {guestPhone(sits) && <Link href={telHref(guestPhone(sits))} color="brand.700"><Phone size={14} /> {prettyPhone(guestPhone(sits))}</Link>}
             </Flex>
             <BookedBy r={sits} />
@@ -257,7 +277,7 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
         ) : (
           <Text color="gray.600">{t.floor.seatNowHint}</Text>
         )}
-        {!form && state.today.length > 0 && (
+        {!form && !ask && state.today.length > 0 && (
           <Stack gap="2">
             <Text fontWeight="700">{t.floor.todayList}</Text>
             {state.today.map((r) => (
@@ -269,7 +289,7 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
                   <BookedBy r={r} mt="1" />
                 </Box>
                 {r.status === 'confirmed' && !sits ? (
-                  <Button type="button" size="sm" colorPalette="green" data-arrived loading={busy === `seated${r.id}`} onClick={() => void setStatus(r, 'seated', t.floor.seatedDone(label))}><UserCheck /> {t.bookingAct.seated}</Button>
+                  <Button type="button" size="sm" colorPalette="green" data-arrived onClick={() => (setAsk(r), setClash(null), setFailure(''))}><UserCheck /> {t.bookingAct.seated}</Button>
                 ) : (
                   <BookingMark status={r.status} />
                 )}
@@ -278,6 +298,7 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
           </Stack>
         )}
       </Stack>
+      )}
     </Modal>
   )
 }

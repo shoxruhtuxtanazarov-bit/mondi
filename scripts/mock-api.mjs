@@ -164,7 +164,7 @@ const publicStaff = (s) => ({ ...s, password: undefined })
 /** Кто из сотрудников сделал действие: в ответах о брони. */
 const actor = (s) => ({ id: s.id, name: s.name, role: s.role })
 /** Гостю не показываем, кто из сотрудников занимался его бронью. */
-const STAFF_ONLY = ['source', 'created_by', 'seated_by', 'by_staff']
+const STAFF_ONLY = ['guests_came', 'source', 'created_by', 'seated_by', 'by_staff']
 const forGuest = (r) => Object.fromEntries(Object.entries(r).filter(([key]) => !STAFF_ONLY.includes(key)))
 
 const LABEL = { pending: 'Kutilmoqda', preparing: 'Tayyorlanmoqda', ready: 'Tayyor', on_the_way: 'Yo‘lda', delivered: 'Yetkazildi', cancelled: 'Bekor qilindi' }
@@ -701,7 +701,7 @@ const pastVisits = []
   for (let back = 1; back <= 45; back++) {
     if (back % 9 === 0) continue // день без гостей: в отчёте он всё равно должен быть
     const date = addDays(cafeDate(now()), -back)
-    for (let i = 0, n = 3 + Math.floor(rnd() * 9); i < n; i++) pastVisits.push({ date, hour: 9 + Math.floor(rnd() * 13), guests: 1 + Math.floor(rnd() * 6), booking: rnd() < 0.25, no_show: rnd() < 0.06 })
+    for (let i = 0, n = 3 + Math.floor(rnd() * 9); i < n; i++) pastVisits.push({ rough: back > 5, date, hour: 9 + Math.floor(rnd() * 13), guests: 1 + Math.floor(rnd() * 6), booking: rnd() < 0.25, no_show: rnd() < 0.06 })
   }
 }
 function guestReport(q) {
@@ -709,14 +709,14 @@ function guestReport(q) {
   const rowsOf = (range) => [
     ...pastVisits.filter((v) => v.date >= range.from && v.date <= range.to),
     ...reservations.filter((r) => ['seated', 'completed', 'no_show'].includes(r.status) && within(r.reserved_at, range))
-      .map((r) => ({ date: cafeDate(r.reserved_at), hour: cafeHour(r.reserved_at), guests: r.guests, booking: !(r.walk_in ?? (r.source === 'staff' && r.status === 'seated')), no_show: r.status === 'no_show' })),
+      .map((r) => ({ date: cafeDate(r.reserved_at), hour: cafeHour(r.reserved_at), guests: r.guests_came ?? r.guests, rough: r.guests_came == null, booking: !(r.walk_in ?? (r.source === 'staff' && r.status === 'seated')), no_show: r.status === 'no_show' })),
   ]
   const sum = (list) => {
     const came = list.filter((v) => !v.no_show)
     const g = (l) => l.reduce((n, v) => n + v.guests, 0)
     const booked = came.filter((v) => v.booking)
     const walk = came.filter((v) => !v.booking)
-    return { parties: came.length, guests: g(came), booking: booked.length, booking_guests: g(booked), walk_in: walk.length, walk_in_guests: g(walk), no_show: list.length - came.length }
+    return { parties: came.length, guests: g(came), booking: booked.length, booking_guests: g(booked), walk_in: walk.length, walk_in_guests: g(walk), no_show: list.length - came.length, estimated: came.filter((v) => v.rough).length }
   }
   const cur = rowsOf(p)
   const daily = p.list.map((date) => ({ date, ...sum(cur.filter((v) => v.date === date)), pickup_orders: orders.filter((o) => o.type === 'pickup' && o.status === 'delivered' && cafeDate(o.createdAt) === date).length, dine_in_orders: orders.filter((o) => o.type === 'dine_in' && o.status === 'delivered' && cafeDate(o.createdAt) === date).length }))
@@ -933,7 +933,7 @@ const routes = [
     if (b.guests !== undefined && (!Number.isInteger(b.guests) || b.guests < 1 || b.guests > 50)) fail(400, ['guests: 1–50'])
     const at = b.reserved_at ?? now()
     tableFree(found.table.id, at, b.force === true)
-    const r = { id: id(), walk_in: !b.reserved_at, status: b.reserved_at ? 'confirmed' : 'seated', reserved_at: at, guests: b.guests ?? found.table.seats, comment: null, table_id: null, table: null, table_label: null, staff_note: b.staff_note ?? null, order_id: null, source: 'staff', created_by: actor(me), seated_by: b.reserved_at ? null : actor(me), customer_id: null, customer_name: b.full_name ?? 'Mehmon', customer_phone: b.phone ? phone(b.phone) : '', by_staff: true }
+    const r = { id: id(), walk_in: !b.reserved_at, status: b.reserved_at ? 'confirmed' : 'seated', reserved_at: at, guests: b.guests ?? found.table.seats, guests_came: b.reserved_at ? null : (b.guests ?? null), comment: null, table_id: null, table: null, table_label: null, staff_note: b.staff_note ?? null, order_id: null, source: 'staff', created_by: actor(me), seated_by: b.reserved_at ? null : actor(me), customer_id: null, customer_name: b.full_name ?? 'Mehmon', customer_phone: b.phone ? phone(b.phone) : '', by_staff: true }
     Object.assign(r, { table_id: found.table.id, table: { id: found.table.id, label: found.table.label, seats: found.table.seats, hall_id: found.hall.id, hall_name: found.hall.name }, table_label: `${found.hall.name} · ${found.table.label}` })
     reservations.unshift(r)
     return { message: 'Reservation created', reservation: r }
@@ -941,12 +941,14 @@ const routes = [
   ['PATCH', '/reservations/:id', (c) => {
     const me = staffOf(c.req, ...OFFICE)
     const r = find(reservations, c.p.id, 'Bron topilmadi')
-    const { table_id, force, ...rest } = dto(c.body, ['status', 'table_label', 'staff_note', 'force', ...(NO_HALLS ? [] : ['table_id'])])
+    const { table_id, force, ...rest } = dto(c.body, ['status', 'guests_came', 'table_label', 'staff_note', 'force', ...(NO_HALLS ? [] : ['table_id'])])
     if (rest.status && !['pending', 'confirmed', 'seated', 'completed', 'cancelled', 'no_show'].includes(rest.status)) fail(400, ['status noto‘g‘ri'])
     if (table_id !== undefined) seat(r, table_id, false)
     // Гость пришёл: за его столом не должен сидеть кто-то другой.
     if (rest.status === 'seated' && r.table_id && sitsAt(r.table_id, r.id)) fail(409, 'Stolda mehmon o‘tiribdi. Avval stolni bo‘shating.', { error: 'TableSeated' })
     void force
+    if (rest.guests_came !== undefined && (!Number.isInteger(rest.guests_came) || rest.guests_came < 1 || rest.guests_came > 50)) fail(400, ['guests_came: 1–50'])
+    if (rest.guests_came !== undefined && !['seated', 'completed'].includes(rest.status ?? r.status)) fail(400, 'Odam soni faqat mehmon kelganda belgilanadi')
     if (rest.status === 'seated' && r.status !== 'seated') r.seated_by = actor(me)
     return Object.assign(r, rest)
   }],
