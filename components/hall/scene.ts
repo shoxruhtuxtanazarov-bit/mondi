@@ -30,9 +30,10 @@ const spring = (p: number) => 1 + 2.70158 * Math.pow(p - 1, 3) + 1.70158 * Math.
 
 /**
  * still — без анимаций (так просит система гостя): всё встаёт на место сразу.
+ * calm — для слабых устройств (планшет в кафе): нет постоянного движения, а чёткость сама снижается, если кадры не успевают.
  * idle — пока гость не тронул зал, он медленно покачивается, показывая, что его можно вращать.
  */
-export function createHallScene(canvas: HTMLCanvasElement, { still = false, idle = false }: { still?: boolean; idle?: boolean } = {}) {
+export function createHallScene(canvas: HTMLCanvasElement, { still = false, idle = false, calm = false }: { still?: boolean; idle?: boolean; calm?: boolean } = {}) {
   const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, stencil: true, powerPreference: 'low-power' })
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = PCFSoftShadowMap
@@ -355,6 +356,7 @@ export function createHallScene(canvas: HTMLCanvasElement, { still = false, idle
   let awake = true
   let last = 0
   let skip = false
+  let wallsMoved = false
   function invalidate() {
     if (!frame && !closed) frame = requestAnimationFrame(render)
   }
@@ -364,6 +366,8 @@ export function createHallScene(canvas: HTMLCanvasElement, { still = false, idle
     const dt = Math.min(64, last ? t - last : 16.7)
     last = t
     let moving = false
+    // Камера теней не меняет: пересчитываем их, только когда сдвинулись сами предметы или стены.
+    let shadows = false
 
     if (!touched && !intro && goal.pol > 0.3 && t > swayFrom) goal.az = swayBase + Math.sin((t - swayFrom) * 0.00035) * 0.16
     const rate = ease(intro ? 0.055 : 0.16, dt)
@@ -379,7 +383,11 @@ export function createHallScene(canvas: HTMLCanvasElement, { still = false, idle
     if (!far) intro = false
     // Покачивание — не «движение»: ради него тени не пересчитываются и кадры идут реже.
     if (far && (touched || intro)) moving = true
-    if (place(dt)) moving = true
+    const walled = place(dt)
+    if (walled) moving = true
+    // На слабом устройстве тень стены пересчитываем один раз, когда стена уже встала на место.
+    if (calm ? wallsMoved && !walled : walled) shadows = true
+    wallsMoved = walled
 
     if (night !== nightTo) {
       night = still || Math.abs(nightTo - night) < 0.01 ? nightTo : mix(night, nightTo, ease(0.07, dt))
@@ -394,7 +402,7 @@ export function createHallScene(canvas: HTMLCanvasElement, { still = false, idle
         if (p >= 1) entry.born = -1
         else {
           scale = p <= 0 ? 0.001 : Math.max(0.001, spring(p))
-          moving = true
+          moving = shadows = true
         }
       }
       if (entry.bump >= 0) {
@@ -402,18 +410,18 @@ export function createHallScene(canvas: HTMLCanvasElement, { still = false, idle
         if (p >= 1) entry.bump = -1
         else {
           scale *= 1 + Math.sin(p * Math.PI) * 0.07
-          moving = true
+          moving = shadows = true
         }
       }
       if (entry.lift !== entry.liftTo) {
         entry.lift = Math.abs(entry.liftTo - entry.lift) < 0.004 ? entry.liftTo : mix(entry.lift, entry.liftTo, ease(0.25, dt))
-        moving = true
+        moving = shadows = true
       }
       // Дверь и окно опускаются вместе со своей стеной.
       const wall = walls[entry.edge]
       entry.group.scale.set(scale, scale * (wall ? Math.max(0.08, wall.h / wall.full) : 1), scale)
       entry.group.position.y = entry.lift
-      if (!still) {
+      if (!still && !calm) {
         for (const leaf of entry.sway) {
           leaf.rotation.z = Math.sin(t * 0.0011 + entry.phase) * 0.035
           leaf.rotation.x = Math.cos(t * 0.0009 + entry.phase) * 0.025
@@ -431,28 +439,44 @@ export function createHallScene(canvas: HTMLCanvasElement, { still = false, idle
         drop(leaving[i].group)
         leaving.splice(i, 1)
       } else leaving[i].group.scale.setScalar(Math.max(0.001, 1 - p * p))
-      moving = true
+      moving = shadows = true
     }
     overlay.traverse((o) => {
       if (o.userData.handle) o.scale.setScalar(Math.max(0.2, 30 / pxPerM))
       else if (o.userData.pulse && !still) o.scale.setScalar(1 + Math.sin(t * 0.0045) * 0.035)
     })
 
-    if (moving) renderer.shadowMap.needsUpdate = true
+    if (shadows) renderer.shadowMap.needsUpdate = true
+    if (calm) adapt(t, moving)
     renderer.render(scene, camera)
     if (moving) invalidate()
-    else if (!still && awake && !closed) {
+    else if (!still && !calm && awake && !closed) {
       // Спокойная жизнь зала идёт через кадр: глазу хватает, а батарея целее.
       skip = !skip
       frame = requestAnimationFrame(skip ? (again) => ((frame = 0), (last = again), invalidate()) : render)
     }
   }
 
+  /* Кадры не успевают — рисуем мельче и растягиваем: плавный поворот важнее идеальной резкости. */
+  let sharp = calm ? 1.25 : 2
+  let ran = 0
+  let slow = 0
+  function adapt(t: number, moving: boolean) {
+    const gap = t - ran
+    ran = moving ? t : 0
+    if (!moving || gap > 400) return
+    slow = gap > 30 ? slow + 1 : Math.max(0, slow - 1)
+    if (slow < 8 || sharp <= 0.8) return
+    slow = 0
+    sharp = Math.max(0.8, Math.min(sharp, window.devicePixelRatio || 1) * 0.8)
+    resize()
+  }
+
   function resize() {
     const w = canvas.clientWidth
     const h = canvas.clientHeight
     if (!w || !h) return
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2, sharp))
     renderer.setSize(w, h, false)
     invalidate()
   }
