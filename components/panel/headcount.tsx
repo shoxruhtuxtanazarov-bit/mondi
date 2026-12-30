@@ -1,10 +1,11 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button, Flex, Grid, Input, Stack, Text } from '@chakra-ui/react'
-import { Check, Pencil, Users } from 'lucide-react'
-import { usePanel, type StaffReservation } from './core'
-import { Modal } from './ui'
+import { formatMoment } from '@/lib/api'
+import { Check, Clock, Pencil, Users } from 'lucide-react'
+import { LONG_STAY, stayMinutes, usePanel, type StaffReservation } from './core'
+import { Mark, Modal } from './ui'
 
 const QUICK = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
@@ -59,6 +60,27 @@ export function HeadCountDialog({ booking: r, onSave, onClose }: { booking: Staf
         />
       )}
     </Modal>
+  )
+}
+
+/** Сколько гость просидел: у сидящих счёт идёт сам, у ушедших — итог. Старым записям честно пишем «неизвестно». */
+export function Stay({ r }: { r: StaffReservation }) {
+  const { t, lang } = usePanel()
+  const [now, setNow] = useState(() => Date.now())
+  const sits = r.status === 'seated'
+  useEffect(() => {
+    if (!sits) return
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [sits])
+  if (!sits && r.status !== 'completed') return null
+  const m = stayMinutes(r, now)
+  const at = (iso: string) => formatMoment(iso, lang, false)
+  return (
+    <Flex align="center" wrap="wrap" gap="2" rowGap="1" fontWeight="600" color={m === null ? 'gray.500' : 'gray.700'} data-stay={m ?? 'unknown'}>
+      <Flex align="center" gap="1.5"><Clock size={17} /> {m === null ? t.stay.unknown : sits ? `${t.floor.since(at(r.seated_at!))} · ${t.stay.time(m)}` : `${at(r.seated_at!)}–${at(r.left_at!)} · ${t.stay.time(m)}`}</Flex>
+      {sits && m !== null && m >= LONG_STAY && <Mark tone="yellow">{t.stay.long}</Mark>}
+    </Flex>
   )
 }
 

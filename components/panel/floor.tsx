@@ -7,8 +7,8 @@ import { ApiError, cafeIso, errorText, formatMoment, pages, query, rows } from '
 import type { Locale } from '@/lib/i18n'
 import { isTable, toHall, type Hall, type PlanItem } from '@/lib/plan'
 import { HallCanvas } from '../hall/HallCanvas'
-import { HeadCount, People } from './headcount'
-import { bookingGuest, cafeDay, guestPhone, prettyPhone, telHref, useLoad, usePanel, type StaffReservation } from './core'
+import { HeadCount, People, Stay } from './headcount'
+import { bookingGuest, cafeDay, guestPhone, LONG_STAY, prettyPhone, stayMinutes, telHref, useLoad, usePanel, type StaffReservation } from './core'
 import { pollEvery } from './live'
 import type { PanelText } from './text'
 import { Await, BookedBy, BookingMark, Card, Empty, Failure, Labeled, Mark, Modal, PhoneField, Pick, Seg, Tap } from './ui'
@@ -21,8 +21,8 @@ const SOON_MS = 2 * 3_600_000
 const LATE_MS = 30 * 60_000
 const tableOf = (r: StaffReservation) => r.table_id ?? r.table?.id ?? null
 const dayOf = (iso: string) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' }).format(new Date(iso))
-/** «Занят с 18:40». Гость по брони мог прийти раньше её времени — тогда время не пишем, оно сбивало бы с толку. */
-const sinceOf = (r: StaffReservation, t: PanelText, lang: Locale) => (Date.parse(r.reserved_at) <= Date.now() ? t.floor.since(formatMoment(r.reserved_at, lang, false)) : t.floor.busy)
+/** «Занят с 18:40». Если время посадки не записано — так и пишем, время брони сбивало бы с толку. */
+const sinceOf = (r: StaffReservation, t: PanelText, lang: Locale) => (r.seated_at ? t.floor.since(formatMoment(r.seated_at, lang, false)) : t.floor.busy)
 const byLabel = (a: PlanItem, b: PlanItem) => (a.label ?? '').localeCompare(b.label ?? '', 'ru', { numeric: true })
 
 /** Зал глазами оператора: какие столы свободны, заняты или скоро понадобятся. По нажатию стол можно занять, забронировать, освободить. */
@@ -110,6 +110,7 @@ export function Floor() {
                     <HStack gap="1" color="gray.600" fontSize="sm"><Users size={15} /> {x.seats ?? '—'}</HStack>
                   </HStack>
                   <Text fontWeight="600" color="colorPalette.fg">{line(s)}</Text>
+                  {s.seated && <Sat r={s.seated} now={now} />}
                   {(s.seated ?? s.soon) && <Text color="gray.600" fontSize="sm" truncate>{bookingGuest((s.seated ?? s.soon)!, t.floor.guest)}</Text>}
                 </Tap>
               )
@@ -120,6 +121,14 @@ export function Floor() {
       )}
     </Await>
   )
+}
+
+/** Сколько уже сидят, строкой на карточке стола. Дольше трёх часов — заметная метка: стол могли забыть освободить. */
+function Sat({ r, now }: { r: StaffReservation; now: number }) {
+  const { t } = usePanel()
+  const m = stayMinutes(r, now)
+  if (m !== null && m >= LONG_STAY) return <Box my="1" data-sat={m}><Mark tone="yellow" icon={TriangleAlert}>{t.stay.time(m)}</Mark></Box>
+  return <Text fontWeight="600" fontSize="sm" color="gray.700" data-sat={m ?? 'unknown'}>{m === null ? t.stay.unknown : t.stay.time(m)}</Text>
 }
 
 /** Время для брони по телефону: каждые полчаса с 07:00 до 23:30, сегодня — только то, что ещё впереди. */
@@ -256,6 +265,7 @@ function TableDialog({ hall, table, state, onClose }: { hall: Hall; table: PlanI
               <People r={sits} onEdit={() => (setAsk(sits), setClash(null), setFailure(''))} />
               {guestPhone(sits) && <Link href={telHref(guestPhone(sits))} color="brand.700"><Phone size={14} /> {prettyPhone(guestPhone(sits))}</Link>}
             </Flex>
+            <Stay r={sits} />
             <BookedBy r={sits} />
             {sits.staff_note && <HStack align="start" gap="2" color="gray.700"><Box mt="0.5" flex="none"><StickyNote size={15} /></Box> {sits.staff_note}</HStack>}
             <Text color="gray.600" fontSize="sm">{t.floor.freeHint}</Text>

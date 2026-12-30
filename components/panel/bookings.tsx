@@ -10,7 +10,7 @@ import { isTable, toHall, type Hall } from '@/lib/plan'
 import { HallCanvas } from '../hall/HallCanvas'
 import { BOOKINGS_AT_ONCE, bookingGuest, cafeDay, guestName, guestPhone, prettyPhone, searchTerm, telHref, useLoad, usePanel, WORK_STATUSES, type StaffReservation } from './core'
 import { Floor } from './floor'
-import { HeadCountDialog, People } from './headcount'
+import { HeadCountDialog, People, Stay } from './headcount'
 import { pollEvery } from './live'
 import { Await, BookedBy, BookingMark, Card, Chips, Confirm, Empty, Labeled, Modal, Period, SearchField, Seg } from './ui'
 
@@ -175,6 +175,7 @@ function Booking({ booking: r, onSeat, onStatus, onCount, onCancel, onOrder }: {
         <HStack gap="1.5" color={r.table_label ? undefined : 'gray.500'}><Armchair size={17} /> {r.table_label || '—'}</HStack>
         <Box ml="auto"><BookingMark status={r.status} /></Box>
       </Flex>
+      <Stay r={r} />
       <BookedBy r={r} />
       {r.comment && <HStack align="start" gap="2" px="3" py="2" rounded="l1" bg="warm.50" color="warm.800"><Box mt="0.5" flex="none"><MessageSquare size={15} /></Box> {r.comment}</HStack>}
       {r.staff_note && <HStack align="start" gap="2" color="gray.600"><Box mt="0.5" flex="none"><StickyNote size={15} /></Box> {r.staff_note}</HStack>}

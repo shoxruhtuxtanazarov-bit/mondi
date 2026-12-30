@@ -142,18 +142,24 @@ type GuestsData = {
   previous?: Came
   daily?: Array<Came & { date: string; pickup_orders?: number; dine_in_orders?: number }>
   hours?: Array<{ hour: number; parties?: number; guests?: number }>
+  /** Сколько сидят за столом. skipped — меньше 5 минут или больше 6 часов: в среднее не входят. unknown — старые записи без времени. */
+  stay?: { average_minutes: number | null; counted?: number; skipped?: number; unknown?: number; tables?: Array<{ table_id: number; label: string; hall_name: string; parties: number; average_minutes: number }> }
 }
 const DAYS_SHOWN = 10
+const TABLES_SHOWN = 10
 
 export function ArrivalsReport({ range }: { range: Range }) {
   const { t, lang, call } = usePanel()
   const a = t.arrivals
   const [allDays, setAllDays] = useState(false)
+  const [allTables, setAllTables] = useState(false)
   const path = '/staff/orders/analytics/guests' + query(range)
   const { data, error, busy } = useLoad(() => call<GuestsData>(path), path)
   const now = data?.summary ?? {}
   const was = data?.previous
   const days = data?.daily ?? []
+  const stay = data?.stay
+  const stays = stay?.tables ?? []
   // В таблице свежие дни сверху; график идёт слева направо, как календарь.
   const table = [...days].reverse()
   return (
@@ -184,6 +190,30 @@ export function ArrivalsReport({ range }: { range: Range }) {
             <Text color="gray.600" fontSize="sm" mb="3">{a.whenHint}</Text>
             <HourStrip label={a.when} rows={(data?.hours ?? []).map((h) => ({ hour: h.hour, value: n(h.guests) }))} unit={a.people} />
           </Card>
+
+          {stay && (
+            <Card p={{ base: '4', md: '6' }} data-stay-card>
+              <HStack gap="2" fontWeight="700" fontSize="lg" mb="1"><Armchair size={20} /> {t.stay.title}</HStack>
+              <Text color="gray.600" fontSize="sm" mb="3">{t.stay.hint}</Text>
+              {stay.average_minutes === null ? <Text color="gray.600" data-stay-none>{t.stay.none}</Text> : (
+                <>
+                  <Text fontSize="3xl" fontWeight="700" lineHeight="1.2" data-stay-average>{t.stay.time(stay.average_minutes)}</Text>
+                  <Text color="gray.600" mb="4">{t.stay.average(n(stay.counted))}</Text>
+                  <Table head={[t.stay.table, t.stay.times, t.stay.mean]} minW="320px">
+                    {(allTables ? stays : stays.slice(0, TABLES_SHOWN)).map((x) => (
+                      <tr key={x.table_id} data-stay-table={x.table_id}>
+                        <td><Text as="span" fontWeight="600">{t.floor.table(x.label)}</Text> <Text as="span" color="gray.600" fontSize="sm">· {x.hall_name}</Text></td>
+                        <td>{n(x.parties)}</td>
+                        <td><b>{t.stay.time(n(x.average_minutes))}</b></td>
+                      </tr>
+                    ))}
+                  </Table>
+                  {stays.length > TABLES_SHOWN && <Button mt="3" size="sm" variant="surface" data-all-tables onClick={() => setAllTables(!allTables)}><Armchair /> {allTables ? a.less : t.stay.all(stays.length)}</Button>}
+                </>
+              )}
+              {n(stay.skipped) + n(stay.unknown) > 0 && <Text color="gray.600" fontSize="sm" mt="3" data-stay-left>{[n(stay.unknown) > 0 && t.stay.left(n(stay.unknown)), n(stay.skipped) > 0 && t.stay.skipped(n(stay.skipped))].filter(Boolean).join(' ')}</Text>}
+            </Card>
+          )}
 
           <Card p={{ base: '4', md: '6' }} data-days>
             <HStack gap="2" fontWeight="700" fontSize="lg" mb="1"><CalendarCheck size={20} /> {a.byDay}</HStack>

@@ -45,12 +45,22 @@ export type StaffReservation = Reservation & {
   /** Откуда бронь: гость с сайта или сотрудник вручную. У записей сотрудника до 25.12.2026 created_by пуст. */
   /** Сколько человек пришло на самом деле; null — не считали. В guests — сколько указали в брони. */
   guests_came?: number | null
+  /** Когда гость сел и когда ушёл на самом деле. У записей до 30.12.2026 пусто: время не записывали. */
+  seated_at?: string | null; left_at?: string | null
   source?: 'site' | 'staff' | 'tablet' | null; created_by?: Actor | null; seated_by?: Actor | null
 }
 
 export const guestName = (x: StaffOrder | StaffReservation) => x.customer_name ?? x.customer?.full_name ?? ('full_name' in x ? x.full_name : '') ?? ''
 /** Имя гостя в брони. Стол, занятый оператором без имени, сервер подписывает «Mehmon» — показываем своё слово на языке панели. */
 export const bookingGuest = (r: StaffReservation, spare: string) => (guestName(r) && guestName(r) !== 'Mehmon' ? guestName(r) : spare)
+/** Дольше трёх часов — скорее всего, стол забыли освободить. */
+export const LONG_STAY = 180
+/** Сколько минут гость сидит (или просидел); null — точного времени нет. */
+export const stayMinutes = (r: StaffReservation, now: number) => {
+  const end = r.status === 'seated' ? now : r.left_at ? Date.parse(r.left_at) : NaN
+  const m = Math.floor((end - Date.parse(r.seated_at ?? '')) / 60_000)
+  return Number.isNaN(m) ? null : Math.max(0, m)
+}
 export const guestPhone = (x: StaffOrder | StaffReservation) => x.customer_phone ?? x.customer?.phone ?? ''
 export const person = (x: Named) => (typeof x === 'string' ? x : (x?.name ?? x?.full_name ?? ''))
 export const prettyPhone = (phone: string) => (phone ? `+998 ${formatPhone(phoneDigits(phone))}` : '')
